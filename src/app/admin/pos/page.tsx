@@ -15,7 +15,8 @@ import {
   Utensils, 
   CheckCircle2, 
   Receipt,
-  AlertCircle
+  AlertCircle,
+  Printer
 } from 'lucide-react'
 import { getProducts, createOrder } from '@/lib/api'
 import { useAdminRestaurant } from '@/lib/AdminContext'
@@ -127,7 +128,12 @@ export default function POSPage() {
         product_name: item.name
       })), restaurantId)
       
-      setSuccessOrder(newOrder)
+      setSuccessOrder({
+        ...newOrder,
+        _items: cart.map(item => ({ ...item })),
+        _cashGiven: paymentMethod === 'cash' && cashNum > 0 ? cashNum : null,
+        _changeDue: paymentMethod === 'cash' && cashNum > total ? changeDue : 0
+      })
       setCart([])
       setCustomerName('')
       setCustomerAddress('')
@@ -552,42 +558,135 @@ export default function POSPage() {
         </div>
       </div>
 
-      {/* Success Modal */}
+      {/* Success Modal + Ticket Imprimible Monocromático */}
       {successOrder && (
         <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in overflow-y-auto"
           onClick={() => setSuccessOrder(null)}
         >
           <div 
-            className="bg-[color:var(--store-card-bg)] border border-[color:var(--store-border)] rounded-3xl p-6 md:p-8 max-w-sm w-full text-center shadow-2xl space-y-4"
+            className="w-full max-w-sm my-auto space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="w-14 h-14 rounded-full bg-emerald-500/20 text-emerald-400 mx-auto flex items-center justify-center border border-emerald-500/40">
-              <CheckCircle2 className="w-8 h-8" />
+            {/* Ticket imprimible estilo comanda/ticket monocromático */}
+            <div className="print-z-document bg-white text-black font-mono border-2 border-black p-5 shadow-2xl text-left text-xs space-y-3">
+              <div className="text-center border-b-2 border-black pb-2.5 space-y-0.5">
+                <p className="text-[10px] font-bold uppercase tracking-widest">COMPROBANTE DE COMANDA / POS</p>
+                <h3 className="text-base font-black uppercase tracking-tight">
+                  {restaurant?.name || 'ComandApp'}
+                </h3>
+                {restaurant?.address && (
+                  <p className="text-[10px] text-neutral-700">{restaurant.address}</p>
+                )}
+                <p className="text-[10px] text-neutral-700">
+                  {new Date(successOrder.created_at || Date.now()).toLocaleString('es-AR', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    year: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit'
+                  })} hs
+                </p>
+              </div>
+
+              <div className="flex items-center justify-between border-b border-dashed border-black pb-2">
+                <span className="font-bold uppercase">COMANDA N°:</span>
+                <span className="text-sm font-black">
+                  #{String(successOrder.id || '').split('-')[0].toUpperCase()}
+                </span>
+              </div>
+
+              <div className="space-y-1 text-[11px] border-b border-dashed border-black pb-2">
+                <p><strong>Cliente / Mesa:</strong> {successOrder.guest_name || 'Mostrador'}</p>
+                <p>
+                  <strong>Modalidad:</strong>{' '}
+                  {successOrder.delivery_type === 'delivery'
+                    ? 'Envío a Domicilio'
+                    : successOrder.delivery_type === 'dine_in'
+                      ? 'Salón / Mesa'
+                      : 'Retiro en Mostrador'}
+                </p>
+                {successOrder.guest_address && (
+                  <p><strong>Dirección:</strong> {successOrder.guest_address}</p>
+                )}
+                <p>
+                  <strong>Medio de Pago:</strong>{' '}
+                  {successOrder.payment_method === 'cash'
+                    ? 'Efectivo'
+                    : successOrder.payment_method === 'transfer'
+                      ? 'Transferencia / MP'
+                      : 'Tarjeta'}
+                </p>
+              </div>
+
+              {/* Detalle de productos */}
+              {Array.isArray(successOrder._items) && successOrder._items.length > 0 && (
+                <div className="border-b border-dashed border-black pb-2 space-y-1.5">
+                  <div className="flex justify-between text-[10px] font-bold uppercase border-b border-neutral-400 pb-1">
+                    <span>Cant. / Descripción</span>
+                    <span>Importe</span>
+                  </div>
+                  {successOrder._items.map((item: CartItem) => (
+                    <div key={item.id} className="flex justify-between gap-2 text-[11px] tabular-nums">
+                      <span>{item.quantity}x {item.name}</span>
+                      <span className="font-bold shrink-0">
+                        ${(item.quantity * item.price).toLocaleString('es-AR')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {successOrder.notes && (
+                <div className="border border-black p-2 text-[11px] bg-neutral-100">
+                  <strong>NOTA COCINA:</strong> {successOrder.notes}
+                </div>
+              )}
+
+              {/* Totales */}
+              <div className="space-y-1 tabular-nums pt-1">
+                <div className="flex justify-between items-baseline text-sm font-black">
+                  <span>TOTAL COBRADO:</span>
+                  <span>${Number(successOrder.total_amount || 0).toLocaleString('es-AR')}</span>
+                </div>
+                {successOrder._cashGiven !== null && (
+                  <>
+                    <div className="flex justify-between text-[11px]">
+                      <span>Abonó con:</span>
+                      <span>${Number(successOrder._cashGiven).toLocaleString('es-AR')}</span>
+                    </div>
+                    <div className="flex justify-between text-[11px] font-bold">
+                      <span>Vuelto entregado:</span>
+                      <span>${Number(successOrder._changeDue || 0).toLocaleString('es-AR')}</span>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-dashed border-black text-center text-[9px] text-neutral-700 space-y-0.5">
+                <p className="font-bold uppercase">¡Enviada a cocina correctamente!</p>
+                <p>Documento no válido como factura fiscal</p>
+              </div>
             </div>
 
-            <div>
-              <span className="badge-rustic text-xs">Venta Registrada</span>
-              <h3 className="font-rustic font-bold text-2xl text-white mt-1">
-                ¡Enviada a Cocina!
-              </h3>
-              <p className="text-xs text-[color:var(--store-text-muted)] mt-1 font-mono">
-                Comanda #{successOrder.id.slice(0, 6).toUpperCase()}
-              </p>
+            {/* Botones de acción (ocultos al imprimir) */}
+            <div className="no-print flex flex-col gap-2 bg-[color:var(--store-card-bg)] border border-[color:var(--store-border)] p-3 rounded-2xl shadow-xl">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="w-full py-2.5 px-4 rounded-xl bg-white text-black hover:bg-neutral-200 text-xs font-bold flex items-center justify-center gap-2 transition-colors shadow"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Imprimir Ticket / Comanda</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSuccessOrder(null)}
+                className="w-full btn-primary py-2.5 text-xs font-bold"
+              >
+                Tomar Siguiente Pedido
+              </button>
             </div>
-
-            <div className="bg-[color:var(--store-subtle-bg)] p-3 rounded-xl border border-[color:var(--store-border)] text-xs text-left text-[color:var(--store-text-soft)] space-y-1">
-              <p><strong className="text-white">Total Cobrado:</strong> ${Number(successOrder.total_amount).toLocaleString('es-AR')}</p>
-              <p><strong className="text-white">Medio:</strong> {successOrder.payment_method === 'cash' ? 'Efectivo' : successOrder.payment_method === 'transfer' ? 'Transferencia / MP' : 'Tarjeta'}</p>
-              <p><strong className="text-white">Modalidad:</strong> {successOrder.delivery_type === 'delivery' ? 'Delivery' : successOrder.delivery_type === 'dine_in' ? 'Salón' : 'Mostrador'}</p>
-            </div>
-
-            <button
-              onClick={() => setSuccessOrder(null)}
-              className="w-full btn-primary py-2.5 text-xs font-bold"
-            >
-              Tomar Siguiente Pedido
-            </button>
           </div>
         </div>
       )}

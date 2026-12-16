@@ -262,11 +262,23 @@ import { useStoreTenant } from '@/lib/useStoreTenant'
                 </Link>
               </nav>
 
-              {/* Actions: Cart */}
-              <div className="flex items-center space-x-4">
+              {/* Actions: Mobile Tracking + Cart */}
+              <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <Link
+                  href={href('/seguimiento')}
+                  title="Seguimiento en Vivo"
+                  className="md:hidden flex items-center gap-1.5 text-xs font-semibold text-[color:var(--store-text-soft)] hover:text-white px-3 py-2.5 rounded-xl border transition-all active:scale-95"
+                  style={{
+                    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                    borderColor: `${primaryColor}35`
+                  }}
+                >
+                  <Clock className="w-4 h-4" style={{ color: primaryColor }} />
+                  <span className="hidden xs:inline">Seguir</span>
+                </Link>
               <Link
                   href={href('/carrito')}
-                  className="relative flex items-center gap-2 text-[#fcf9f5] px-4 py-2.5 rounded-xl transition-all duration-200 active:scale-95 shadow-md group"
+                  className="relative flex items-center gap-2 text-[#fcf9f5] px-3.5 sm:px-4 py-2.5 rounded-xl transition-all duration-200 active:scale-95 shadow-md group"
                   style={{
                     backgroundColor: 'rgba(255, 255, 255, 0.05)',
                     borderWidth: 1,
