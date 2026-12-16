@@ -1,7 +1,14 @@
 import { supabase } from './supabase'
 
 export interface RealtimeStoreEvent {
-  type: 'new_order' | 'order_status' | 'inventory_update' | 'store_config_update' | 'product_update'
+  type:
+    | 'new_order'
+    | 'order_status'
+    | 'inventory_update'
+    | 'store_config_update'
+    | 'product_update'
+    | 'roles_update'
+    | 'employees_update'
   restaurantId?: string
   orderId?: string
   totalAmount?: number

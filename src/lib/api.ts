@@ -1,5 +1,16 @@
 import { supabase } from './supabase'
 import { emitRealtimeStoreEvent } from './realtime'
+import {
+  ALL_ADMIN_PATHS,
+  getDefaultSystemRoles,
+  mergeRolesWithDefaults,
+  normalizeAllowedSections,
+  slugifyRoleName,
+  toBaseUserRole,
+  type BaseUserRole,
+  type EmployeeProfile,
+  type RestaurantRole,
+} from './permissions'
 
 export interface RestaurantInfo {
   id: string
@@ -734,14 +745,14 @@ export async function updateRestaurantBranding(
     if (typeof window !== 'undefined') {
       try {
         window.localStorage.setItem(`comandapp_unmigrated_${restaurantId.toLowerCase()}`, JSON.stringify(nextUnmigrated))
-      } catch {}
+      } catch { }
     }
   } else {
     inMemoryRestaurantBranding.delete(restaurantId)
     if (typeof window !== 'undefined') {
       try {
         window.localStorage.removeItem(`comandapp_unmigrated_${restaurantId.toLowerCase()}`)
-      } catch {}
+      } catch { }
     }
   }
 
@@ -787,7 +798,7 @@ function getStoredProductBadge(productId: string): string | undefined {
           return parsed[productId]
         }
       }
-    } catch {}
+    } catch { }
   }
   return undefined
 }
@@ -800,7 +811,7 @@ function setStoredProductBadge(productId: string, badge: string) {
       const parsed = raw ? JSON.parse(raw) : {}
       parsed[productId] = badge
       window.localStorage.setItem('comandapp_product_badges', JSON.stringify(parsed))
-    } catch {}
+    } catch { }
   }
 }
 
@@ -816,7 +827,7 @@ function clearStoredProductBadge(productId: string) {
           window.localStorage.setItem('comandapp_product_badges', JSON.stringify(parsed))
         }
       }
-    } catch {}
+    } catch { }
   }
 }
 
@@ -1283,7 +1294,6 @@ export async function deductInventoryForItems(
   invalidateCache('critical_inventory')
   void emitRealtimeStoreEvent({ type: 'inventory_update', restaurantId })
 }
-
 // Respaldo en memoria y localStorage para órdenes creadas en modo demo o con productos de muestra
 const inMemoryCreatedOrders: any[] = []
 const RECENT_ORDERS_STORAGE_KEY = 'comandapp_recent_orders_v1'
@@ -3053,4 +3063,568 @@ export async function saveInventoryItem(
   invalidateCache('all_inventory')
   invalidateCache('critical_inventory')
   void emitRealtimeStoreEvent({ type: 'inventory_update', restaurantId })
+}
+
+// ============================================================================
+// GESTIÓN DE EMPLEADOS Y GESTOR DINÁMICO DE ROLES & PERMISOS POR RESTAURANTE
+// ============================================================================
+
+const demoRolesMemory = new Map<string, RestaurantRole[]>()
+const demoEmployeesMemory = new Map<string, EmployeeProfile[]>()
+
+function getDemoRolesStorageKey(restaurantId: string) {
+  return `comandapp_demo_roles_${restaurantId}`
+}
+
+function getDemoEmployeesStorageKey(restaurantId: string) {
+  return `comandapp_demo_employees_${restaurantId}`
+}
+
+function getInitialDemoEmployees(restaurantId: string): EmployeeProfile[] {
+  return [
+    {
+      id: 'demo-admin-user',
+      restaurant_id: restaurantId,
+      full_name: 'Carlos Mendoza',
+      email: 'carlos@doncarlos.com',
+      phone: '+54 9 11 4455-8899',
+      role: 'admin',
+      role_slug: 'admin',
+      custom_role_id: null,
+      is_active: true,
+      created_at: new Date(Date.now() - 30 * 86400000).toISOString(),
+    },
+    {
+      id: 'demo-cook-ernesto',
+      restaurant_id: restaurantId,
+      full_name: 'Ernesto Perez',
+      email: 'ernesto.juri@doncarlos.com',
+      phone: '+54 9 11 5522-3344',
+      role: 'cook',
+      role_slug: 'cook',
+      custom_role_id: null,
+      is_active: true,
+      created_at: new Date(Date.now() - 12 * 86400000).toISOString(),
+    },
+    {
+      id: 'demo-seller-lucia',
+      restaurant_id: restaurantId,
+      full_name: 'Lucía Fernández',
+      email: 'lucia@doncarlos.com',
+      phone: '+54 9 11 6677-8899',
+      role: 'seller',
+      role_slug: 'seller',
+      custom_role_id: null,
+      is_active: true,
+      created_at: new Date(Date.now() - 7 * 86400000).toISOString(),
+    },
+  ]
+}
+
+function readDemoRoles(restaurantId: string): RestaurantRole[] {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.sessionStorage.getItem(getDemoRolesStorageKey(restaurantId))
+      if (raw) {
+        return mergeRolesWithDefaults(restaurantId, JSON.parse(raw))
+      }
+    } catch { }
+  }
+  const mem = demoRolesMemory.get(restaurantId)
+  if (mem) return mergeRolesWithDefaults(restaurantId, mem)
+  const initial = getDefaultSystemRoles(restaurantId)
+  demoRolesMemory.set(restaurantId, initial)
+  return initial
+}
+
+function writeDemoRoles(restaurantId: string, roles: RestaurantRole[]) {
+  const merged = mergeRolesWithDefaults(restaurantId, roles)
+  demoRolesMemory.set(restaurantId, merged)
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.setItem(getDemoRolesStorageKey(restaurantId), JSON.stringify(merged))
+    } catch { }
+  }
+}
+
+function readDemoEmployees(restaurantId: string): EmployeeProfile[] {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.sessionStorage.getItem(getDemoEmployeesStorageKey(restaurantId))
+      if (raw) {
+        return JSON.parse(raw)
+      }
+    } catch { }
+  }
+  const mem = demoEmployeesMemory.get(restaurantId)
+  if (mem) return mem
+  const initial = getInitialDemoEmployees(restaurantId)
+  demoEmployeesMemory.set(restaurantId, initial)
+  return initial
+}
+
+function writeDemoEmployees(restaurantId: string, employees: EmployeeProfile[]) {
+  demoEmployeesMemory.set(restaurantId, employees)
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.setItem(
+        getDemoEmployeesStorageKey(restaurantId),
+        JSON.stringify(employees)
+      )
+    } catch { }
+  }
+}
+
+function normalizeEmployeeRow(row: any, fallbackEmail?: string): EmployeeProfile {
+  const baseRole = (row.role || 'seller') as BaseUserRole
+  return {
+    id: row.id,
+    restaurant_id: row.restaurant_id,
+    full_name: row.full_name || 'Empleado',
+    email: row.email || fallbackEmail || undefined,
+    phone: row.phone || undefined,
+    role: baseRole,
+    role_slug: (row.role_slug || baseRole).toString().toLowerCase(),
+    custom_role_id: row.custom_role_id || null,
+    is_active: row.is_active !== false,
+    created_at: row.created_at,
+  }
+}
+
+/**
+ * Lee el perfil de un usuario autenticado soportando tanto el esquema nuevo
+ * (`role_slug`, `custom_role_id`, `is_active`, `email`) como bases de datos
+ * donde aún no se haya corrido la migración SQL.
+ */
+export async function fetchUserProfileSafe(
+  userId: string,
+  fallbackEmail?: string
+): Promise<EmployeeProfile | null> {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('id, restaurant_id, full_name, email, phone, role, role_slug, custom_role_id, is_active, created_at')
+    .eq('id', userId)
+    .maybeSingle()
+
+  if (!error && data) {
+    return normalizeEmployeeRow(data, fallbackEmail)
+  }
+
+  // Fallback si la tabla profiles aún no tiene las columnas nuevas migradas
+  const { data: basicData, error: basicError } = await supabase
+    .from('profiles')
+    .select('id, restaurant_id, full_name, phone, role, created_at')
+    .eq('id', userId)
+    .maybeSingle()
+
+  if (basicError || !basicData) return null
+  return normalizeEmployeeRow(basicData, fallbackEmail)
+}
+
+/**
+ * Obtiene todos los roles configurados para un restaurante (fusionados con los roles base).
+ */
+export async function getRestaurantRoles(restaurantId?: string): Promise<RestaurantRole[]> {
+  if (!restaurantId) return getDefaultSystemRoles(FALLBACK_RESTAURANT.id)
+
+  if (isSampleRestaurantId(restaurantId)) {
+    return readDemoRoles(restaurantId)
+  }
+
+  const cacheKey = `restaurant_roles:${restaurantId}`
+  const cached = getCached<RestaurantRole[]>(cacheKey)
+  if (cached) return cached
+
+  try {
+    const { data, error } = await supabase
+      .from('restaurant_roles')
+      .select('*')
+      .eq('restaurant_id', restaurantId)
+      .order('created_at', { ascending: true })
+
+    if (error) {
+      // Si la tabla aún no fue creada en Supabase, devolver los roles por defecto sin romper la navegación
+      return getDefaultSystemRoles(restaurantId)
+    }
+
+    const merged = mergeRolesWithDefaults(restaurantId, data as RestaurantRole[])
+    setCached(cacheKey, merged, 20)
+    return merged
+  } catch {
+    return getDefaultSystemRoles(restaurantId)
+  }
+}
+
+/**
+ * Crea o actualiza un rol del restaurante y su matriz de permisos por sección.
+ * El rol `admin` siempre conserva acceso total a todas las secciones.
+ */
+export async function saveRestaurantRole(
+  restaurantId: string,
+  roleInput: {
+    id?: string
+    slug?: string
+    name: string
+    description?: string
+    color?: string
+    allowed_sections: string[]
+    is_system?: boolean
+  }
+): Promise<RestaurantRole> {
+  const cleanName = roleInput.name.trim()
+  if (!cleanName) {
+    throw new Error('Ingresa un nombre para el rol.')
+  }
+
+  const slug = (roleInput.slug ? roleInput.slug.trim().toLowerCase() : slugifyRoleName(cleanName))
+  if (!slug) {
+    throw new Error('El nombre del rol no es válido.')
+  }
+
+  const isSystem = slug === 'admin' || slug === 'seller' || slug === 'cook' || Boolean(roleInput.is_system)
+  const normalizedSections =
+    slug === 'admin'
+      ? [...ALL_ADMIN_PATHS]
+      : normalizeAllowedSections(roleInput.allowed_sections)
+
+  if (slug !== 'admin' && normalizedSections.length === 0) {
+    throw new Error('Debes habilitar al menos una sección para este rol.')
+  }
+
+  if (isSampleRestaurantId(restaurantId)) {
+    const current = readDemoRoles(restaurantId)
+    const idx = current.findIndex((r) => r.slug === slug || (roleInput.id && r.id === roleInput.id))
+    const savedRole: RestaurantRole = {
+      id: idx >= 0 ? current[idx].id : `demo-role-${slug}-${Date.now()}`,
+      restaurant_id: restaurantId,
+      slug,
+      name: cleanName,
+      description: roleInput.description?.trim() || '',
+      color: roleInput.color || '#e59324',
+      allowed_sections: normalizedSections,
+      is_system: isSystem,
+      updated_at: new Date().toISOString(),
+    }
+    if (idx >= 0) {
+      current[idx] = savedRole
+    } else {
+      current.push(savedRole)
+    }
+    writeDemoRoles(restaurantId, current)
+    void emitRealtimeStoreEvent({ type: 'roles_update', restaurantId })
+    return savedRole
+  }
+
+  const payload = {
+    restaurant_id: restaurantId,
+    slug,
+    name: cleanName,
+    description: roleInput.description?.trim() || '',
+    color: roleInput.color || '#e59324',
+    allowed_sections: normalizedSections,
+    is_system: isSystem,
+    updated_at: new Date().toISOString(),
+  }
+
+  const { data, error } = await supabase
+    .from('restaurant_roles')
+    .upsert(payload, { onConflict: 'restaurant_id,slug' })
+    .select('*')
+    .single()
+
+  if (error) {
+    if (/restaurant_roles|relation .* does not exist|Could not find the table/i.test(error.message || '')) {
+      throw new Error(
+        'Para guardar roles personalizados o editar permisos en la base de datos, ejecuta primero el script SQL: supabase/migration_employees_and_roles.sql en Supabase.'
+      )
+    }
+    throw new Error(error.message || 'No se pudo guardar el rol.')
+  }
+
+  invalidateCache(`restaurant_roles:${restaurantId}`)
+  void emitRealtimeStoreEvent({ type: 'roles_update', restaurantId })
+  return data as RestaurantRole
+}
+
+/**
+ * Elimina un rol personalizado del restaurante (los roles base del sistema están protegidos).
+ */
+export async function deleteRestaurantRole(
+  restaurantId: string,
+  role: Pick<RestaurantRole, 'id' | 'slug' | 'is_system' | 'name'>
+): Promise<void> {
+  if (role.is_system || ['admin', 'seller', 'cook'].includes(role.slug)) {
+    throw new Error('Los roles base del sistema no se pueden eliminar; puedes editar sus permisos.')
+  }
+
+  const employees = await getRestaurantEmployees(restaurantId)
+  const assignedCount = employees.filter(
+    (emp) => emp.role_slug === role.slug || (role.id && emp.custom_role_id === role.id)
+  ).length
+
+  if (assignedCount > 0) {
+    throw new Error(
+      `Hay ${assignedCount} empleado(s) asignados al rol "${role.name}". Cámbiales el rol antes de eliminarlo.`
+    )
+  }
+
+  if (isSampleRestaurantId(restaurantId)) {
+    const current = readDemoRoles(restaurantId).filter(
+      (r) => r.slug !== role.slug && r.id !== role.id
+    )
+    writeDemoRoles(restaurantId, current)
+    void emitRealtimeStoreEvent({ type: 'roles_update', restaurantId })
+    return
+  }
+
+  const { error } = await supabase
+    .from('restaurant_roles')
+    .delete()
+    .eq('restaurant_id', restaurantId)
+    .eq('slug', role.slug)
+
+  if (error) {
+    throw new Error(error.message || 'No se pudo eliminar el rol.')
+  }
+
+  invalidateCache(`restaurant_roles:${restaurantId}`)
+  void emitRealtimeStoreEvent({ type: 'roles_update', restaurantId })
+}
+
+/**
+ * Lista todos los empleados del restaurante (excluyendo clientes comunes de la tienda).
+ */
+export async function getRestaurantEmployees(restaurantId?: string): Promise<EmployeeProfile[]> {
+  if (!restaurantId) return []
+
+  if (isSampleRestaurantId(restaurantId)) {
+    return readDemoEmployees(restaurantId)
+  }
+
+  const cacheKey = `restaurant_employees:${restaurantId}`
+  const cached = getCached<EmployeeProfile[]>(cacheKey)
+  if (cached) return cached
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('id, restaurant_id, full_name, email, phone, role, role_slug, custom_role_id, is_active, created_at')
+    .eq('restaurant_id', restaurantId)
+    .neq('role', 'customer')
+    .order('created_at', { ascending: true })
+
+  if (!error && data) {
+    const list = data.map((row) => normalizeEmployeeRow(row))
+    setCached(cacheKey, list, 15)
+    return list
+  }
+
+  // Fallback si aún no se migraron las columnas nuevas de profiles
+  const { data: basicData, error: basicError } = await supabase
+    .from('profiles')
+    .select('id, restaurant_id, full_name, phone, role, created_at')
+    .eq('restaurant_id', restaurantId)
+    .neq('role', 'customer')
+    .order('created_at', { ascending: true })
+
+  if (basicError || !basicData) return []
+  const list = basicData.map((row) => normalizeEmployeeRow(row))
+  setCached(cacheKey, list, 15)
+  return list
+}
+
+/**
+ * Crea un nuevo empleado vinculado al restaurante sin cerrar la sesión actual del administrador.
+ */
+export async function createRestaurantEmployee(input: {
+  restaurantId: string
+  fullName: string
+  email: string
+  password: string
+  phone?: string
+  roleSlug: string
+  customRoleId?: string | null
+}): Promise<{ employee: EmployeeProfile; requiresEmailConfirmation?: boolean }> {
+  const { restaurantId } = input
+
+  if (isSampleRestaurantId(restaurantId)) {
+    const current = readDemoEmployees(restaurantId)
+    const normalizedEmail = input.email.trim().toLowerCase()
+    if (current.some((e) => e.email?.toLowerCase() === normalizedEmail)) {
+      throw new Error('Ya existe un empleado con ese correo en este local.')
+    }
+    const newEmp: EmployeeProfile = {
+      id: `demo-emp-${Date.now()}`,
+      restaurant_id: restaurantId,
+      full_name: input.fullName.trim(),
+      email: normalizedEmail,
+      phone: input.phone?.trim() || undefined,
+      role: toBaseUserRole(input.roleSlug),
+      role_slug: input.roleSlug,
+      custom_role_id: input.customRoleId || null,
+      is_active: true,
+      created_at: new Date().toISOString(),
+    }
+    writeDemoEmployees(restaurantId, [...current, newEmp])
+    void emitRealtimeStoreEvent({ type: 'employees_update', restaurantId })
+    return { employee: newEmp, requiresEmailConfirmation: false }
+  }
+
+  const {
+    data: { session },
+  } = await supabase.auth.getSession()
+  if (!session?.access_token) {
+    throw new Error('Tu sesión expiró. Vuelve a iniciar sesión para crear empleados.')
+  }
+
+  const res = await fetch('/api/admin/employees', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.access_token}`,
+    },
+    body: JSON.stringify(input),
+  })
+
+  const payload = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(payload?.error || 'No se pudo dar de alta al empleado.')
+  }
+
+  invalidateCache(`restaurant_employees:${restaurantId}`)
+  void emitRealtimeStoreEvent({ type: 'employees_update', restaurantId })
+  return {
+    employee: normalizeEmployeeRow(payload.employee, input.email.trim().toLowerCase()),
+    requiresEmailConfirmation: Boolean(payload.requiresEmailConfirmation),
+  }
+}
+
+/**
+ * Actualiza datos, rol o estado activo/inactivo de un empleado del restaurante.
+ */
+export async function updateRestaurantEmployee(input: {
+  restaurantId: string
+  employeeId: string
+  fullName?: string
+  phone?: string
+  roleSlug?: string
+  customRoleId?: string | null
+  isActive?: boolean
+  newPassword?: string
+}): Promise<{ employee: EmployeeProfile; passwordUpdated?: boolean; passwordResetEmailSent?: boolean }> {
+  const { restaurantId, employeeId } = input
+
+  if (isSampleRestaurantId(restaurantId)) {
+    const current = readDemoEmployees(restaurantId)
+    const idx = current.findIndex((e) => e.id === employeeId)
+    if (idx === -1) throw new Error('Empleado no encontrado.')
+
+    if (employeeId === 'demo-admin-user') {
+      if (input.isActive === false) {
+        throw new Error('No puedes desactivar tu propia cuenta de administrador.')
+      }
+      if (input.roleSlug && input.roleSlug !== 'admin') {
+        throw new Error('No puedes quitarte el rol de Administrador a ti mismo.')
+      }
+    }
+
+    const updated: EmployeeProfile = {
+      ...current[idx],
+      ...(input.fullName !== undefined ? { full_name: input.fullName.trim() } : {}),
+      ...(input.phone !== undefined ? { phone: input.phone.trim() || undefined } : {}),
+      ...(input.roleSlug !== undefined
+        ? {
+          role: toBaseUserRole(input.roleSlug),
+          role_slug: input.roleSlug,
+          custom_role_id: input.customRoleId ?? null,
+        }
+        : {}),
+      ...(input.isActive !== undefined ? { is_active: input.isActive } : {}),
+    }
+    current[idx] = updated
+    writeDemoEmployees(restaurantId, current)
+    void emitRealtimeStoreEvent({ type: 'employees_update', restaurantId })
+    return { employee: updated, passwordUpdated: Boolean(input.newPassword) }
+  }
+
+  const {
+    data: { session },
+  } = await supabase.auth.getSession()
+  if (!session?.access_token) {
+    throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.')
+  }
+
+  const res = await fetch('/api/admin/employees', {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.access_token}`,
+    },
+    body: JSON.stringify(input),
+  })
+
+  const payload = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(payload?.error || 'No se pudo actualizar el empleado.')
+  }
+
+  invalidateCache(`restaurant_employees:${restaurantId}`)
+  void emitRealtimeStoreEvent({ type: 'employees_update', restaurantId })
+  return {
+    employee: normalizeEmployeeRow(payload.employee),
+    passwordUpdated: Boolean(payload.passwordUpdated),
+    passwordResetEmailSent: Boolean(payload.passwordResetEmailSent),
+  }
+}
+
+/**
+ * Elimina un empleado del restaurante.
+ */
+export async function deleteRestaurantEmployee(
+  restaurantId: string,
+  employeeId: string
+): Promise<void> {
+  if (isSampleRestaurantId(restaurantId)) {
+    if (employeeId === 'demo-admin-user') {
+      throw new Error('No puedes eliminar tu propia cuenta de administrador.')
+    }
+    const current = readDemoEmployees(restaurantId).filter((e) => e.id !== employeeId)
+    writeDemoEmployees(restaurantId, current)
+    void emitRealtimeStoreEvent({ type: 'employees_update', restaurantId })
+    return
+  }
+
+  const {
+    data: { session },
+  } = await supabase.auth.getSession()
+  if (!session?.access_token) {
+    throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.')
+  }
+
+  const res = await fetch('/api/admin/employees', {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.access_token}`,
+    },
+    body: JSON.stringify({ restaurantId, employeeId }),
+  })
+
+  const payload = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(payload?.error || 'No se pudo eliminar al empleado.')
+  }
+
+  invalidateCache(`restaurant_employees:${restaurantId}`)
+  void emitRealtimeStoreEvent({ type: 'employees_update', restaurantId })
+}
+
+export async function sendEmployeePasswordResetEmail(email: string): Promise<void> {
+  const cleanEmail = email.trim().toLowerCase()
+  if (!cleanEmail) throw new Error('El empleado no tiene un correo registrado.')
+  const redirectTo =
+    typeof window !== 'undefined' ? `${window.location.origin}/login` : undefined
+  const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+    redirectTo,
+  })
+  if (error) throw new Error(error.message || 'No se pudo enviar el correo de recuperación.')
 }

@@ -5,7 +5,14 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Flame, Loader2, Lock, Mail, ArrowLeft, Eye, EyeOff } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
-import { getRestaurant, getRestaurantStrict, type RestaurantInfo } from '@/lib/api'
+import {
+  fetchUserProfileSafe,
+  getRestaurant,
+  getRestaurantRoles,
+  getRestaurantStrict,
+  type RestaurantInfo,
+} from '@/lib/api'
+import { getFirstAllowedPath, resolveRolePermissions } from '@/lib/permissions'
 import { buildTenantUrl, getClientTenant, isOnTenantHost, matchRootDomain, tenantPath } from '@/lib/tenant'
 
 export default function LoginPage() {
@@ -19,8 +26,13 @@ export default function LoginPage() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
-    if (params.get('error') === 'otro-local') {
+    const errParam = params.get('error')
+    if (errParam === 'otro-local') {
       setError('Tu cuenta pertenece a otro local. Ingresá de nuevo desde su dirección.')
+    } else if (errParam === 'cuenta-desactivada') {
+      setError('Tu cuenta de empleado se encuentra desactivada. Contactá al administrador de tu local.')
+    } else if (errParam === 'sin-permisos') {
+      setError('Tu rol actual no tiene secciones habilitadas. Contactá al administrador de tu local.')
     }
 
     // Mostrar a qué local se está entrando (según el subdominio)
@@ -66,23 +78,41 @@ export default function LoginPage() {
 
       if (authError) throw authError
 
-      // Fetch profile to ensure they have a restaurant assigned
-      const { data: profile, error: profileError } = await supabase
-        .from('profiles')
-        .select('restaurant_id, role')
-        .eq('id', data.user.id)
-        .single()
+      // Consultar perfil completo y estado activo del empleado
+      const profile = await fetchUserProfileSafe(data.user.id, data.user.email)
 
-      if (profileError || !profile) {
+      if (!profile || !profile.restaurant_id) {
         await supabase.auth.signOut()
         throw new Error('No tienes un local asignado a tu perfil.')
+      }
+
+      if (profile.is_active === false) {
+        await supabase.auth.signOut()
+        throw new Error(
+          'Tu cuenta de empleado se encuentra desactivada. Contactá al administrador del local.'
+        )
       }
 
       const own = await getRestaurant(profile.restaurant_id)
       const hostTenant = getClientTenant()
       const targetSubdomain = own.subdomain.toLowerCase()
-      const defaultTarget =
-        profile.role === 'cook' ? '/admin/cocina' : profile.role === 'seller' ? '/admin/pos' : '/admin'
+
+      if (profile.role === 'customer') {
+        router.push(tenantPath('/tienda', targetSubdomain))
+        return
+      }
+
+      // Resolver dinámicamente la primera sección habilitada según el Gestor de Roles de su local
+      const roles = await getRestaurantRoles(profile.restaurant_id)
+      const resolved = resolveRolePermissions(profile, roles)
+      const defaultTarget = getFirstAllowedPath(resolved.allowedSections)
+
+      if (!defaultTarget) {
+        await supabase.auth.signOut()
+        throw new Error(
+          'Tu rol actual no tiene módulos habilitados. Solicita acceso al administrador del local.'
+        )
+      }
 
       try {
         window.sessionStorage.setItem('comandapp_active_tenant', targetSubdomain)
@@ -95,7 +125,7 @@ export default function LoginPage() {
       }
 
       // Si se loguea desde el dominio general o desde otro subdominio propio,
-      // lo enviamos DIRECTAMENTE a /admin de su restaurante transfiriendo los tokens
+      // lo enviamos DIRECTAMENTE a la sección permitida de su restaurante transfiriendo los tokens
       if (matchRootDomain(window.location.host) && data.session) {
         const target = buildTenantUrl(targetSubdomain, defaultTarget)
         const hash = new URLSearchParams({
@@ -114,7 +144,9 @@ export default function LoginPage() {
       setError(
         err?.message === 'Invalid login credentials'
           ? 'Correo o contraseña incorrectos. Verificá tus datos e intentá nuevamente.'
-          : err?.message || 'Error al iniciar sesión. Verifica tus credenciales.'
+          : err?.message === 'Email not confirmed'
+            ? 'Este correo aún requiere confirmación. Revisá la bandeja de entrada del empleado.'
+            : err?.message || 'Error al iniciar sesión. Verifica tus credenciales.'
       )
     } finally {
       setLoading(false)
