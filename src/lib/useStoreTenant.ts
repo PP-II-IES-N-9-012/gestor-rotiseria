@@ -6,6 +6,8 @@ import { getRestaurant, mergeBranding, invalidateCache, type RestaurantInfo } fr
 import { getClientTenant, tenantPath } from '@/lib/tenant'
 import { supabase } from '@/lib/supabase'
 
+let tenantChannelSeq = 0
+
 /**
  * Resuelve el comercio de la tienda pública en el cliente (subdominio,
  * ?negocio= o /tienda/<slug>) y expone helpers para armar links que no
@@ -47,8 +49,9 @@ export function useStoreTenant() {
     window.addEventListener('comandapp-branding-updated', handleBrandingUpdate)
     window.addEventListener('storage', handleBrandingUpdate)
 
+    const channelName = `store-tenant-sync-${slug || 'default'}-${++tenantChannelSeq}-${Math.random().toString(36).slice(2, 8)}`
     const channel = supabase
-      .channel(`store-tenant-sync-${slug || 'default'}`)
+      .channel(channelName)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'restaurants' },
@@ -60,7 +63,7 @@ export function useStoreTenant() {
       cancelled = true
       window.removeEventListener('comandapp-branding-updated', handleBrandingUpdate)
       window.removeEventListener('storage', handleBrandingUpdate)
-      supabase.removeChannel(channel)
+      supabase.removeChannel(channel).catch(() => {})
     }
   }, [pathname])
 
