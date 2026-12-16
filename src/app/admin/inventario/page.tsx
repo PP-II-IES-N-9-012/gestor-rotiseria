@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { 
   PackageSearch, 
   Loader2, 
@@ -18,8 +18,10 @@ import {
   getAllInventory, 
   refillInventory, 
   saveInventoryItem, 
-  deleteInventoryItem 
+  deleteInventoryItem,
+  invalidateCache
 } from '@/lib/api'
+import { subscribeToStoreRealtime } from '@/lib/realtime'
 import { useAdminRestaurant } from '@/lib/AdminContext'
 
 interface InventoryItem {
@@ -65,11 +67,26 @@ export default function InventoryPage() {
   // Quick Refill Modal State
   const [refillModalItem, setRefillModalItem] = useState<InventoryItem | null>(null)
   const [refillAmount, setRefillAmount] = useState<number | ''>('')
+  const [refillError, setRefillError] = useState('')
   const [refilling, setRefilling] = useState(false)
+  const [toastMsg, setToastMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const loadInventory = async () => {
+  const showToast = useCallback((type: 'success' | 'error', text: string) => {
+    setToastMsg({ type, text })
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = setTimeout(() => setToastMsg(null), 4000)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    }
+  }, [])
+
+  const loadInventory = useCallback(async (silent = false) => {
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       const data = await getAllInventory(restaurantId)
       setItems(data || [])
     } catch (error) {
@@ -77,12 +94,23 @@ export default function InventoryPage() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [restaurantId])
 
   useEffect(() => {
-    loadInventory()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [restaurantId])
+    void loadInventory(false)
+
+    const unsubscribe = subscribeToStoreRealtime(restaurantId, (evt) => {
+      if (evt.type === 'inventory_update' || evt.type === 'new_order') {
+        invalidateCache('all_inventory')
+        invalidateCache('critical_inventory')
+        void loadInventory(true)
+      }
+    })
+
+    return () => {
+      unsubscribe()
+    }
+  }, [restaurantId, loadInventory])
 
   const openCreateModal = () => {
     setEditingItem(null)
@@ -141,28 +169,34 @@ export default function InventoryPage() {
     try {
       await deleteInventoryItem(item.id, restaurantId)
       setItems(prev => prev.filter(i => i.id !== item.id))
+      showToast('success', `"${item.name}" eliminado del inventario.`)
     } catch (err) {
       console.error('Error deleting inventory item:', err)
-      alert('Error al eliminar el insumo.')
+      showToast('error', 'No se pudo eliminar el insumo.')
     }
   }
 
   const handleQuickRefillSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!refillModalItem || !refillAmount || Number(refillAmount) <= 0) {
-      alert('Ingresa una cantidad válida mayor a 0.')
+      setRefillError('Ingresa una cantidad válida mayor a 0.')
       return
     }
 
     setRefilling(true)
+    setRefillError('')
     try {
-      await refillInventory(refillModalItem.id, Number(refillAmount))
+      const addedQty = Number(refillAmount)
+      const itemName = refillModalItem.name
+      const itemUnit = refillModalItem.unit
+      await refillInventory(refillModalItem.id, addedQty, restaurantId)
       setRefillModalItem(null)
       setRefillAmount('')
-      loadInventory()
+      showToast('success', `+${addedQty} ${itemUnit} ingresados a ${itemName}.`)
+      void loadInventory(true)
     } catch (err) {
       console.error('Error refilling item:', err)
-      alert('No se pudo actualizar el stock.')
+      setRefillError('No se pudo actualizar el stock. Intentá nuevamente.')
     } finally {
       setRefilling(false)
     }
@@ -170,8 +204,9 @@ export default function InventoryPage() {
 
   // Filtrado
   const filteredItems = items.filter(item => {
-    const matchesSearch = item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          item.unit.toLowerCase().includes(searchQuery.toLowerCase())
+    const q = searchQuery.toLowerCase()
+    const matchesSearch = (item.name || '').toLowerCase().includes(q) ||
+                          (item.unit || '').toLowerCase().includes(q)
     const isCritical = Number(item.quantity_available) <= Number(item.min_stock)
     const matchesCritical = !filterCriticalOnly || isCritical
     return matchesSearch && matchesCritical
@@ -181,6 +216,23 @@ export default function InventoryPage() {
 
   return (
     <div className="max-w-7xl mx-auto flex flex-col h-full space-y-6">
+
+      {toastMsg && (
+        <div
+          className={`fixed bottom-6 right-6 z-50 max-w-sm px-4 py-3 rounded-2xl shadow-2xl border flex items-center gap-2.5 text-xs font-semibold animate-in fade-in ${
+            toastMsg.type === 'success'
+              ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100'
+              : 'bg-rose-950/95 border-rose-500/50 text-rose-100'
+          }`}
+        >
+          {toastMsg.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          )}
+          <span>{toastMsg.text}</span>
+        </div>
+      )}
       
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -335,6 +387,7 @@ export default function InventoryPage() {
                               onClick={() => {
                                 setRefillModalItem(item)
                                 setRefillAmount('')
+                                setRefillError('')
                               }}
                               className="border border-[color:var(--store-border)] bg-[color:var(--store-subtle-bg)] hover:bg-white/10 text-white font-semibold text-xs px-3 py-1.5 rounded-lg transition-all"
                             >
@@ -516,6 +569,11 @@ export default function InventoryPage() {
             </div>
 
             <form onSubmit={handleQuickRefillSubmit} className="space-y-4 text-xs">
+              {refillError && (
+                <div className="p-2.5 bg-red-950/50 border border-red-500/50 rounded-xl text-red-200">
+                  {refillError}
+                </div>
+              )}
               <p className="text-[color:var(--store-text-muted)] leading-relaxed">
                 Stock actual: <strong className="text-white">{refillModalItem.quantity_available} {refillModalItem.unit}</strong>.
                 Ingresa cuántas unidades/kilos estás recibiendo para sumarlas al inventario:

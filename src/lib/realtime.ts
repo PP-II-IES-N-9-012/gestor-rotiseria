@@ -1,7 +1,7 @@
 import { supabase } from './supabase'
 
 export interface RealtimeStoreEvent {
-  type: 'new_order' | 'order_status' | 'inventory_update'
+  type: 'new_order' | 'order_status' | 'inventory_update' | 'store_config_update' | 'product_update'
   restaurantId?: string
   orderId?: string
   totalAmount?: number
@@ -12,6 +12,19 @@ export interface RealtimeStoreEvent {
 
 const BROADCAST_TOPIC = 'comandapp-live-sync'
 const LOCAL_CHANNEL_NAME = 'comandapp_live_sync'
+const DEMO_RESTAURANT_UUID = 'b326adf8-3a44-4736-bf3e-06e1e6bba946'
+const ZERO_RESTAURANT_UUID = '00000000-0000-0000-0000-000000000000'
+
+export function isLocalOnlyRestaurantId(id?: string | null): boolean {
+  if (!id) return false
+  const low = id.toLowerCase()
+  return (
+    low === DEMO_RESTAURANT_UUID ||
+    low === ZERO_RESTAURANT_UUID ||
+    low.startsWith('sample-') ||
+    low.startsWith('preview-')
+  )
+}
 
 type StoreEventHandler = (event: RealtimeStoreEvent) => void
 
@@ -94,6 +107,11 @@ export async function emitRealtimeStoreEvent(
     }
   }
 
+  // Si es un restaurante demo/simulado, no enviar peticiones de red a Supabase
+  if (isLocalOnlyRestaurantId(event.restaurantId)) {
+    return
+  }
+
   // 2. Sincronización por Supabase Realtime (WebSocket / Broadcast)
   try {
     if (sharedBroadcastChannel) {
@@ -169,87 +187,96 @@ export function subscribeToStoreRealtime(
     onEvent(evt)
   }
 
+  // En Modo Demo / Preview, usar solo BroadcastChannel local (0ms, sin WebSocket innecesario a Supabase)
+  const localOnly = isLocalOnlyRestaurantId(restaurantId)
+
   // 1. Canal WebSocket de Supabase Postgres Changes (instancia única por montaje para evitar colisión en Strict Mode)
   const uid = Math.random().toString(36).slice(2, 9)
-  const pgChannel = supabase
-    .channel(`store-pg-${restaurantId || 'all'}-${uid}`)
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'orders',
-        ...(restaurantId ? { filter: `restaurant_id=eq.${restaurantId}` } : {})
-      },
-      (payload) => {
-        const record = (payload.new || payload.old || {}) as Record<string, unknown>
-        if (payload.eventType === 'INSERT') {
-          forwardIfRelevant({
-            type: 'new_order',
-            restaurantId: typeof record.restaurant_id === 'string' ? record.restaurant_id : undefined,
-            orderId: typeof record.id === 'string' ? record.id : undefined,
-            totalAmount: Number(record.total_amount || 0),
-            guestName: typeof record.guest_name === 'string' ? record.guest_name : undefined,
-            status: typeof record.status === 'string' ? record.status : undefined,
-            timestamp: Date.now()
-          })
-        } else {
-          forwardIfRelevant({
-            type: 'order_status',
-            restaurantId: typeof record.restaurant_id === 'string' ? record.restaurant_id : undefined,
-            orderId: typeof record.id === 'string' ? record.id : undefined,
-            status: typeof record.status === 'string' ? record.status : undefined,
-            timestamp: Date.now()
-          })
-        }
-      }
-    )
-    .on(
-      'postgres_changes',
-      {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'order_items'
-      },
-      (payload) => {
-        const record = (payload.new || {}) as Record<string, unknown>
-        forwardIfRelevant({
-          type: 'order_status',
-          orderId: typeof record.order_id === 'string' ? record.order_id : undefined,
-          status: 'items_synced',
-          timestamp: Date.now()
+  const pgChannel = !localOnly
+    ? supabase
+        .channel(`store-pg-${restaurantId || 'all'}-${uid}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'orders',
+            ...(restaurantId ? { filter: `restaurant_id=eq.${restaurantId}` } : {})
+          },
+          (payload) => {
+            const record = (payload.new || payload.old || {}) as Record<string, unknown>
+            if (payload.eventType === 'INSERT') {
+              forwardIfRelevant({
+                type: 'new_order',
+                restaurantId: typeof record.restaurant_id === 'string' ? record.restaurant_id : undefined,
+                orderId: typeof record.id === 'string' ? record.id : undefined,
+                totalAmount: Number(record.total_amount || 0),
+                guestName: typeof record.guest_name === 'string' ? record.guest_name : undefined,
+                status: typeof record.status === 'string' ? record.status : undefined,
+                timestamp: Date.now()
+              })
+            } else {
+              forwardIfRelevant({
+                type: 'order_status',
+                restaurantId: typeof record.restaurant_id === 'string' ? record.restaurant_id : undefined,
+                orderId: typeof record.id === 'string' ? record.id : undefined,
+                status: typeof record.status === 'string' ? record.status : undefined,
+                timestamp: Date.now()
+              })
+            }
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'order_items'
+          },
+          (payload) => {
+            const record = (payload.new || {}) as Record<string, unknown>
+            forwardIfRelevant({
+              type: 'order_status',
+              orderId: typeof record.order_id === 'string' ? record.order_id : undefined,
+              status: 'items_synced',
+              timestamp: Date.now()
+            })
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'inventory_items',
+            ...(restaurantId ? { filter: `restaurant_id=eq.${restaurantId}` } : {})
+          },
+          (payload) => {
+            const record = (payload.new || payload.old || {}) as Record<string, unknown>
+            forwardIfRelevant({
+              type: 'inventory_update',
+              restaurantId: typeof record.restaurant_id === 'string' ? record.restaurant_id : undefined,
+              timestamp: Date.now()
+            })
+          }
+        )
+        .subscribe((status) => {
+          pgConnected = status === 'SUBSCRIBED'
+          updateConnectionStatus()
         })
-      }
-    )
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'inventory_items',
-        ...(restaurantId ? { filter: `restaurant_id=eq.${restaurantId}` } : {})
-      },
-      (payload) => {
-        const record = (payload.new || payload.old || {}) as Record<string, unknown>
-        forwardIfRelevant({
-          type: 'inventory_update',
-          restaurantId: typeof record.restaurant_id === 'string' ? record.restaurant_id : undefined,
-          timestamp: Date.now()
-        })
-      }
-    )
-    .subscribe((status) => {
-      pgConnected = status === 'SUBSCRIBED'
-      updateConnectionStatus()
-    })
+    : null
 
   // 2. Canal WebSocket compartido de Supabase Broadcast
   const handleBroadcast: StoreEventHandler = (evt) => forwardIfRelevant(evt)
   const handleBroadcastStatus = () => updateConnectionStatus()
 
-  broadcastListeners.add(handleBroadcast)
-  statusListeners.add(handleBroadcastStatus)
-  ensureSharedBroadcastChannel()
+  if (!localOnly) {
+    broadcastListeners.add(handleBroadcast)
+    statusListeners.add(handleBroadcastStatus)
+    ensureSharedBroadcastChannel()
+  } else {
+    pgConnected = true
+  }
   updateConnectionStatus()
 
   // 3. Canal local entre pestañas del navegador
@@ -269,10 +296,14 @@ export function subscribeToStoreRealtime(
 
   return () => {
     active = false
-    supabase.removeChannel(pgChannel).catch(() => { })
-    broadcastListeners.delete(handleBroadcast)
-    statusListeners.delete(handleBroadcastStatus)
-    scheduleSharedTeardownIfIdle()
+    if (pgChannel) {
+      supabase.removeChannel(pgChannel).catch(() => { })
+    }
+    if (!localOnly) {
+      broadcastListeners.delete(handleBroadcast)
+      statusListeners.delete(handleBroadcastStatus)
+      scheduleSharedTeardownIfIdle()
+    }
     if (localBc) {
       try {
         localBc.close()

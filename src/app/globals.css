@@ -47,7 +47,13 @@
     background-image: 
       radial-gradient(ellipse at 15% 10%, rgba(211, 78, 44, 0.08) 0%, transparent 50%),
       radial-gradient(ellipse at 85% 90%, rgba(229, 147, 36, 0.06) 0%, transparent 50%);
-    background-attachment: fixed;
+    background-attachment: scroll;
+  }
+
+  @media (min-width: 768px) {
+    body {
+      background-attachment: fixed;
+    }
   }
 
   /* Smooth scrolling */

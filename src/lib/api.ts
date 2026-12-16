@@ -685,6 +685,7 @@ export async function updateRestaurantBranding(
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('comandapp-branding-updated', { detail: { ...data, id: restaurantId } }))
     }
+    void emitRealtimeStoreEvent({ type: 'store_config_update', restaurantId })
     return true
   }
 
@@ -752,6 +753,7 @@ export async function updateRestaurantBranding(
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('comandapp-branding-updated', { detail: mergedData }))
   }
+  void emitRealtimeStoreEvent({ type: 'store_config_update', restaurantId })
 
   return true
 }
@@ -1033,6 +1035,7 @@ export async function saveProduct(
     inMemoryRecipes.set(targetId, recipe)
     invalidateCache('products')
     invalidateCache('admin_products')
+    void emitRealtimeStoreEvent({ type: 'product_update', restaurantId })
     return targetId
   }
 
@@ -1115,6 +1118,7 @@ export async function saveProduct(
 
   invalidateCache('products')
   invalidateCache('admin_products')
+  void emitRealtimeStoreEvent({ type: 'product_update', restaurantId })
   return productId
 }
 
@@ -1125,6 +1129,7 @@ export async function deleteProduct(productId: string, restaurantId?: string) {
     inMemoryRecipes.delete(productId)
     invalidateCache('products')
     invalidateCache('admin_products')
+    void emitRealtimeStoreEvent({ type: 'product_update', restaurantId })
     return
   }
 
@@ -1137,25 +1142,38 @@ export async function deleteProduct(productId: string, restaurantId?: string) {
   inMemoryRecipes.delete(productId)
   invalidateCache('products')
   invalidateCache('admin_products')
+  void emitRealtimeStoreEvent({ type: 'product_update', restaurantId })
 }
 
-export async function toggleProductAvailability(productId: string, isAvailable: boolean) {
+export async function toggleProductAvailability(
+  productId: string,
+  isAvailable: boolean,
+  restaurantId?: string
+) {
   const demoProd = ARTISANAL_FALLBACK_PRODUCTS.find(p => p.id === productId)
-  if (demoProd) {
-    demoProd.is_available = isAvailable
+  if (demoProd || isSampleRestaurantId(restaurantId)) {
+    if (demoProd) demoProd.is_available = isAvailable
     invalidateCache('products')
     invalidateCache('admin_products')
+    void emitRealtimeStoreEvent({ type: 'product_update', restaurantId })
     return
   }
 
-  const { error } = await supabase
+  let builder = supabase
     .from('products')
     .update({ is_available: isAvailable })
     .eq('id', productId)
 
+  if (restaurantId) {
+    builder = builder.eq('restaurant_id', restaurantId)
+  }
+
+  const { error } = await builder
+
   if (error) throw error
   invalidateCache('products')
   invalidateCache('admin_products')
+  void emitRealtimeStoreEvent({ type: 'product_update', restaurantId })
 }
 
 // Descuenta automáticamente los insumos consumidos del inventario según la receta
@@ -1206,31 +1224,58 @@ export async function deductInventoryForItems(
     }
   }
 
-  // 3. Aplicar las deducciones al inventario
-  for (const [inventoryItemId, deduction] of Array.from(totalDeductions.entries())) {
+  // 3. Aplicar las deducciones al inventario (en paralelo para mínima latencia)
+  const deductionEntries = Array.from(totalDeductions.entries())
+  if (deductionEntries.length === 0) return
+
+  if (isSampleRestaurantId(restaurantId)) {
+    for (const [inventoryItemId, deduction] of deductionEntries) {
+      const sampleItem = SAMPLE_INVENTORY.find((i) => i.id === inventoryItemId)
+      if (sampleItem) {
+        sampleItem.quantity_available = Math.max(
+          0,
+          Number((Number(sampleItem.quantity_available) - deduction).toFixed(2))
+        )
+      }
+    }
+  } else {
+    const itemIds = deductionEntries.map(([id]) => id)
     try {
-      const { data: currentItem } = await supabase
+      const { data: currentItems } = await supabase
         .from('inventory_items')
-        .select('quantity_available')
-        .eq('id', inventoryItemId)
-        .maybeSingle()
+        .select('id, quantity_available')
+        .in('id', itemIds)
+        .eq('restaurant_id', restaurantId)
 
-      if (currentItem) {
-        const newQty = Math.max(0, Number(currentItem.quantity_available) - deduction)
-        await supabase
-          .from('inventory_items')
-          .update({ quantity_available: newQty })
-          .eq('id', inventoryItemId)
+      const currentMap = new Map<string, number>()
+      for (const row of currentItems || []) {
+        currentMap.set(row.id, Number(row.quantity_available) || 0)
+      }
 
-        // Registrar movimiento de salida
-        await supabase.from('inventory_movements').insert({
-          item_id: inventoryItemId,
-          quantity_change: -deduction,
-          movement_type: 'out'
+      const movementsToInsert: { item_id: string; quantity_change: number; movement_type: 'out' }[] = []
+
+      await Promise.all(
+        deductionEntries.map(async ([inventoryItemId, deduction]) => {
+          if (!currentMap.has(inventoryItemId)) return
+          const newQty = Math.max(0, Number((currentMap.get(inventoryItemId)! - deduction).toFixed(2)))
+          movementsToInsert.push({
+            item_id: inventoryItemId,
+            quantity_change: -deduction,
+            movement_type: 'out'
+          })
+          await supabase
+            .from('inventory_items')
+            .update({ quantity_available: newQty })
+            .eq('id', inventoryItemId)
+            .eq('restaurant_id', restaurantId)
         })
+      )
+
+      if (movementsToInsert.length > 0) {
+        await supabase.from('inventory_movements').insert(movementsToInsert)
       }
     } catch (err) {
-      console.warn('Error updating inventory item deduction:', inventoryItemId, err)
+      console.warn('Error batch-updating inventory deductions:', err)
     }
   }
 
@@ -1913,33 +1958,54 @@ export async function getCriticalInventory(restaurantId?: string) {
   return result
 }
 
-export async function refillInventory(itemId: string, amount: number) {
+export async function refillInventory(itemId: string, amount: number, restaurantId?: string) {
+  const safeAmount = Math.max(0, Number(amount) || 0)
+  if (safeAmount <= 0) return
+
   const sampleIdx = SAMPLE_INVENTORY.findIndex((i) => i.id === itemId)
-  if (sampleIdx !== -1) {
-    SAMPLE_INVENTORY[sampleIdx].quantity_available = Number(SAMPLE_INVENTORY[sampleIdx].quantity_available) + Number(amount)
+  if (sampleIdx !== -1 || isSampleRestaurantId(restaurantId)) {
+    if (sampleIdx !== -1) {
+      SAMPLE_INVENTORY[sampleIdx].quantity_available = Number(
+        (Number(SAMPLE_INVENTORY[sampleIdx].quantity_available) + safeAmount).toFixed(2)
+      )
+    }
+    invalidateCache('critical_inventory')
+    invalidateCache('all_inventory')
+    void emitRealtimeStoreEvent({ type: 'inventory_update', restaurantId })
+    return
   }
 
   try {
-    const { data: current, error: fetchError } = await supabase
+    let fetchBuilder = supabase
       .from('inventory_items')
       .select('quantity_available')
       .eq('id', itemId)
-      .single()
+    if (restaurantId) fetchBuilder = fetchBuilder.eq('restaurant_id', restaurantId)
 
+    const { data: current, error: fetchError } = await fetchBuilder.single()
     if (fetchError) throw fetchError
 
-    const { error } = await supabase
+    const nextQty = Math.max(0, Number((Number(current.quantity_available) + safeAmount).toFixed(2)))
+    let updateBuilder = supabase
       .from('inventory_items')
-      .update({ quantity_available: Number(current.quantity_available) + Number(amount) })
+      .update({ quantity_available: nextQty })
       .eq('id', itemId)
+    if (restaurantId) updateBuilder = updateBuilder.eq('restaurant_id', restaurantId)
 
+    const { error } = await updateBuilder
     if (error) throw error
+
+    await supabase.from('inventory_movements').insert({
+      item_id: itemId,
+      quantity_change: safeAmount,
+      movement_type: 'in'
+    })
   } catch (err) {
-    console.warn('Mock refill inventory', itemId, amount)
+    console.warn('Mock refill inventory', itemId, safeAmount, err)
   }
   invalidateCache('critical_inventory')
   invalidateCache('all_inventory')
-  void emitRealtimeStoreEvent({ type: 'inventory_update' })
+  void emitRealtimeStoreEvent({ type: 'inventory_update', restaurantId })
 }
 
 export async function createInventoryItem(
@@ -2986,4 +3052,5 @@ export async function saveInventoryItem(
 
   invalidateCache('all_inventory')
   invalidateCache('critical_inventory')
+  void emitRealtimeStoreEvent({ type: 'inventory_update', restaurantId })
 }

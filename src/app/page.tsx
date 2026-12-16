@@ -2,6 +2,8 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { normalizeTenantSlug } from '@/lib/tenant'
 import { 
   Flame, 
   ChefHat, 
@@ -29,12 +31,20 @@ import {
 } from 'lucide-react'
 
 export default function LandingPage() {
+  const router = useRouter()
   const [testSubdomain, setTestSubdomain] = useState('don-carlos')
   const [activeTab, setActiveTab] = useState<'tienda' | 'cocina' | 'pos' | 'inventario'>('tienda')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
   const sanitizeSubdomain = (text: string) => {
-    return text.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-')
+    return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-')
+  }
+
+  const cleanPreviewSlug = normalizeTenantSlug(testSubdomain) || 'don-carlos'
+
+  const handleSubdomainSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+    router.push(`/tienda/${cleanPreviewSlug}`)
   }
 
   return (
@@ -478,12 +488,15 @@ export default function LandingPage() {
             Escribe el nombre de tu rotisería, casa de empanadas o bodegón y mira la URL personalizada que tendrás lista para imprimir en volantes, cajas y stickers.
           </p>
 
-          <div className="bg-[#1f1712] border border-[#4d3a2b] p-6 md:p-10 rounded-3xl max-w-2xl mx-auto shadow-2xl">
+          <form
+            onSubmit={handleSubdomainSubmit}
+            className="bg-[#1f1712] border border-[#4d3a2b] p-6 md:p-10 rounded-3xl max-w-2xl mx-auto shadow-2xl"
+          >
             <label className="block text-xs font-semibold text-[#c7af9a] mb-2 text-left">
               Escribe el nombre o alias de tu local:
             </label>
             
-            <div className="flex flex-col sm:flex-row items-center gap-3 mb-6">
+            <div className="flex flex-col sm:flex-row items-center gap-3 mb-4">
               <div className="relative flex-grow w-full">
                 <input 
                   type="text" 
@@ -498,24 +511,42 @@ export default function LandingPage() {
               </span>
             </div>
 
+            <div className="flex flex-wrap items-center gap-1.5 mb-5 text-[11px]">
+              <span className="text-[#8c6f59] mr-1">Probar rápido:</span>
+              {['don-carlos', 'roticastelli', 'trippburger'].map((slug) => (
+                <button
+                  key={slug}
+                  type="button"
+                  onClick={() => setTestSubdomain(slug)}
+                  className={`px-2.5 py-1 rounded-lg border font-mono transition-colors ${
+                    cleanPreviewSlug === slug
+                      ? 'bg-[#e59324]/20 border-[#e59324] text-[#e59324]'
+                      : 'bg-[#151210] border-[#382b21] text-[#c7af9a] hover:text-white'
+                  }`}
+                >
+                  {slug}
+                </button>
+              ))}
+            </div>
+
             <div className="p-4 bg-[#151210] border border-[#382b21] rounded-2xl mb-6 text-left flex items-center justify-between">
               <div>
                 <span className="text-[11px] text-[#8c6f59] uppercase tracking-wider block font-semibold">Tu Tienda Pública Será:</span>
                 <span className="font-mono text-sm md:text-base text-[#e59324] font-bold break-all">
-                  https://{testSubdomain || 'tunegocio'}.comandapp.com
+                  https://{cleanPreviewSlug}.comandapp.com
                 </span>
               </div>
               <span className="badge-rustic text-[10px]">SSL Seguro</span>
             </div>
 
-            <Link 
-              href={`/tienda/${testSubdomain || 'don-carlos'}`}
+            <button 
+              type="submit"
               className="btn-primary w-full py-4 text-base font-bold flex items-center justify-center gap-2"
             >
               <span>Ver Tienda de Prueba con este Subdominio</span>
               <ArrowRight className="w-5 h-5" />
-            </Link>
-          </div>
+            </button>
+          </form>
 
         </div>
       </section>

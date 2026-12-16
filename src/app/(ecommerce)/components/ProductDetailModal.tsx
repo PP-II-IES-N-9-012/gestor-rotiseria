@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { 
   X, 
   ShoppingCart, 
@@ -26,6 +26,7 @@ interface ProductDetailModalProps {
   secondaryColor?: string
   cashDiscountPercentage?: number
   deliveryTime?: string
+  ctaText?: string
   showProductBadges?: boolean
   isStoreOpen?: boolean
 }
@@ -38,12 +39,20 @@ export default function ProductDetailModal({
   secondaryColor = '#d34e2c',
   cashDiscountPercentage = 0,
   deliveryTime = '35-45 min',
+  ctaText = 'Pedir al plato',
   showProductBadges = true,
   isStoreOpen = true
 }: ProductDetailModalProps) {
   const addItem = useCartStore(state => state.addItem)
   const [quantity, setQuantity] = useState(1)
   const [added, setAdded] = useState(false)
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
+    }
+  }, [])
 
   // Manage Escape key and lock body scroll
   useEffect(() => {
@@ -73,6 +82,7 @@ export default function ProductDetailModal({
   const cashPrice = cashDiscount > 0 ? Math.round(priceNum * (1 - cashDiscount / 100)) : null
 
   const handleAddToCart = () => {
+    if (!isStoreOpen) return
     addItem({
       id: product.id,
       name: product.name,
@@ -80,10 +90,11 @@ export default function ProductDetailModal({
       quantity
     })
     setAdded(true)
-    setTimeout(() => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
+    closeTimerRef.current = setTimeout(() => {
       setAdded(false)
       onClose()
-    }, 1200)
+    }, 900)
   }
 
   const handleIncrement = () => {
@@ -363,7 +374,7 @@ export default function ProductDetailModal({
                 <>
                   <ShoppingCart className="w-5 h-5" />
                   <span className="text-base font-bold">
-                    Pedir al plato • ${subtotal.toLocaleString('es-AR')}
+                    {ctaText || 'Pedir al plato'} • ${subtotal.toLocaleString('es-AR')}
                   </span>
                 </>
               )}

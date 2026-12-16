@@ -17,17 +17,21 @@ import {
   X
 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
-import { useEffect, useState } from 'react'
-import { getRestaurant, getRestaurantStrict, FALLBACK_RESTAURANT, invalidateCache, type RestaurantInfo } from '@/lib/api'
+import { useCallback, useEffect, useState } from 'react'
+import { getRestaurant, FALLBACK_RESTAURANT, invalidateCache, isSampleRestaurantId, type RestaurantInfo } from '@/lib/api'
+import { subscribeToStoreRealtime } from '@/lib/realtime'
 import { 
   AdminRestaurantContext, 
   AdminSetRestaurantContext,
   AdminUserRoleContext,
   AdminUserProfileContext,
+  AdminNavHrefContext,
   type UserRole,
   type AdminUserProfile
 } from '@/lib/AdminContext'
 import { buildTenantUrl, getClientTenant, matchRootDomain, tenantPath } from '@/lib/tenant'
+
+let adminChannelSeq = 0
 
 interface NavItem {
   name: string
@@ -221,45 +225,73 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     }
   }, [router])
 
+  const adminNavHref = useCallback(
+    (href: string) =>
+      isDemoSession ? `${href}?demo=true` : tenantPath(href, restaurant?.subdomain || null),
+    [isDemoSession, restaurant?.subdomain]
+  )
+
   // Sincronización en tiempo real del restaurante entre distintos dispositivos/usuarios
   useEffect(() => {
     if (!restaurant?.id) return
+    let active = true
+
+    const refreshRestaurant = async () => {
+      invalidateCache('restaurant')
+      invalidateCache('restaurant_strict')
+      const fresh = await getRestaurant(restaurant.id)
+      if (active && fresh) setRestaurant(fresh)
+    }
+
+    const unsubscribeRealtime = subscribeToStoreRealtime(restaurant.id, (evt) => {
+      if (evt.type === 'store_config_update') {
+        void refreshRestaurant()
+      }
+    })
+
+    if (isSampleRestaurantId(restaurant.id)) {
+      return () => {
+        active = false
+        unsubscribeRealtime()
+      }
+    }
+
+    const channelName = `admin-restaurant-sync-${restaurant.id}-${++adminChannelSeq}-${Math.random().toString(36).slice(2, 6)}`
     const channel = supabase
-      .channel(`admin-restaurant-sync-${restaurant.id}`)
+      .channel(channelName)
       .on(
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'restaurants', filter: `id=eq.${restaurant.id}` },
-        async () => {
-          invalidateCache('restaurant')
-          invalidateCache('restaurant_strict')
-          const fresh = await getRestaurant(restaurant.id)
-          if (fresh) setRestaurant(fresh)
+        () => {
+          void refreshRestaurant()
         }
       )
       .subscribe()
 
     return () => {
-      supabase.removeChannel(channel)
+      active = false
+      unsubscribeRealtime()
+      supabase.removeChannel(channel).catch(() => {})
     }
   }, [restaurant?.id])
 
-  // Route Guard: Bloqueo de rutas en tiempo real según rol
+  // Route Guard: Bloqueo de rutas en tiempo real según rol (preservando ?negocio= y ?demo=true)
   useEffect(() => {
     if (loading) return
 
     if (userRole === 'cook') {
       if (pathname !== '/admin/cocina') {
-        router.replace('/admin/cocina')
+        router.replace(adminNavHref('/admin/cocina'))
       }
     } else if (userRole === 'seller') {
       const sellerAllowed = ['/admin/pos', '/admin/cocina']
       if (!sellerAllowed.includes(pathname)) {
-        router.replace('/admin/pos')
+        router.replace(adminNavHref('/admin/pos'))
       }
     } else if (userRole === 'customer') {
-      router.replace('/tienda')
+      router.replace(tenantPath('/tienda', restaurant?.subdomain || null))
     }
-  }, [pathname, userRole, loading, router])
+  }, [pathname, userRole, loading, router, adminNavHref, restaurant?.subdomain])
 
   const handleLogout = async () => {
     try {
@@ -270,9 +302,6 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     await supabase.auth.signOut()
     router.push('/login')
   }
-
-  const adminNavHref = (href: string) =>
-    isDemoSession ? `${href}?demo=true` : tenantPath(href, restaurant?.subdomain || null)
 
   const storeHref = isDemoSession
     ? '/tienda'
@@ -298,6 +327,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       <AdminSetRestaurantContext.Provider value={setRestaurant}>
         <AdminUserRoleContext.Provider value={userRole}>
           <AdminUserProfileContext.Provider value={userProfile}>
+            <AdminNavHrefContext.Provider value={adminNavHref}>
             <div 
               className={`flex h-screen text-[#fcf9f5] overflow-hidden ${themeClass} ${fontClass}`}
               style={{
@@ -571,6 +601,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                 </div>
               </main>
             </div>
+            </AdminNavHrefContext.Provider>
           </AdminUserProfileContext.Provider>
         </AdminUserRoleContext.Provider>
       </AdminSetRestaurantContext.Provider>

@@ -128,6 +128,13 @@ export default function SettingsPage() {
 
   const logoInputRef = useRef<HTMLInputElement>(null)
   const bannerInputRef = useRef<HTMLInputElement>(null)
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
+    }
+  }, [])
 
   // Estado del formulario con todos los controles
   const [formData, setFormData] = useState<Partial<RestaurantInfo>>({
@@ -277,6 +284,10 @@ export default function SettingsPage() {
       setError('No hay un local asociado a esta sesión.')
       return
     }
+    if (!formData.accepts_cash && !formData.accepts_transfer && !formData.accepts_card) {
+      setError('Debes mantener habilitado al menos un medio de pago (Efectivo, Transferencia o Tarjeta).')
+      return
+    }
     setLoading(true)
     setSaved(false)
     setError('')
@@ -293,7 +304,8 @@ export default function SettingsPage() {
       }
 
       setSaved(true)
-      setTimeout(() => setSaved(false), 4000)
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
+      savedTimerRef.current = setTimeout(() => setSaved(false), 4000)
     } catch (err: any) {
       console.error('Error saving restaurant branding:', err)
       setError(err?.message || 'No se pudieron guardar los cambios.')
@@ -1601,6 +1613,28 @@ export default function SettingsPage() {
         </div>
 
       </form>
+
+      {/* Toast flotante inferior para confirmar guardado sin tener que hacer scroll */}
+      {(saved || error) && (
+        <div
+          className={`fixed bottom-6 right-6 z-50 max-w-sm px-4 py-3.5 rounded-2xl shadow-2xl border flex items-center gap-2.5 text-xs font-semibold animate-in fade-in ${
+            saved
+              ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100'
+              : 'bg-rose-950/95 border-rose-500/50 text-rose-100'
+          }`}
+        >
+          {saved ? (
+            <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <X className="w-4 h-4 text-rose-400 shrink-0" />
+          )}
+          <span>
+            {saved
+              ? '¡Personalización guardada! Tienda y panel actualizados en vivo.'
+              : error}
+          </span>
+        </div>
+      )}
 
     </div>
   )

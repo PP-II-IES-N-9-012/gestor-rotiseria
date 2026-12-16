@@ -1,6 +1,6 @@
 'use client'
 
-import { Clock, CheckCircle2, Loader2, Flame, ChefHat, Truck, Store, RefreshCw, Check, XCircle } from 'lucide-react'
+import { Clock, CheckCircle2, Loader2, Flame, ChefHat, Truck, Store, RefreshCw, Check, XCircle, UtensilsCrossed } from 'lucide-react'
 import { useState, useEffect, useCallback } from 'react'
 import { getOrdersByStatus, updateOrderStatus, invalidateCache } from '@/lib/api'
 import { subscribeToStoreRealtime } from '@/lib/realtime'
@@ -15,6 +15,7 @@ export default function KitchenPage() {
   const [loading, setLoading] = useState(true)
   const [showCompleted, setShowCompleted] = useState(false)
   const [updatingId, setUpdatingId] = useState<string | null>(null)
+  const [statusError, setStatusError] = useState<string | null>(null)
 
   const loadOrders = useCallback(async (bustCache = false) => {
     try {
@@ -57,12 +58,13 @@ export default function KitchenPage() {
 const handleUpdateStatus = async (orderId: string, status: string) => {
   try {
     setUpdatingId(orderId)
+    setStatusError(null)
     await updateOrderStatus(orderId, status, restaurantId)
     // Optimistic update
     setOrders(prev => prev.map(o => o.id === orderId ? { ...o, status } : o))
   } catch (error) {
     console.error("Error updating order status", error)
-    alert("No se pudo actualizar el estado de la comanda.")
+    setStatusError("No se pudo actualizar el estado de la comanda. Intentá nuevamente.")
   } finally {
     setUpdatingId(null)
   }
@@ -86,7 +88,20 @@ const readyOrders = orders.filter(o => o.status === 'ready' || o.status === 'del
 const completedOrders = orders.filter(o => o.status === 'completed')
 
 return (
-  <div className="h-[calc(100vh-8rem)] flex flex-col space-y-4">
+  <div className="min-h-[calc(100vh-8rem)] md:h-[calc(100vh-8rem)] flex flex-col space-y-4">
+
+    {statusError && (
+      <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-red-950/80 border border-red-500/40 text-red-200 text-xs">
+        <span>{statusError}</span>
+        <button
+          type="button"
+          onClick={() => setStatusError(null)}
+          className="text-red-300 hover:text-white font-bold"
+        >
+          Cerrar
+        </button>
+      </div>
+    )}
 
     {/* Top Header */}
     <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3">
@@ -124,10 +139,10 @@ return (
     </div>
 
     {/* Main KDS Columns Grid */}
-    <div className="flex-1 grid grid-cols-1 md:grid-cols-3 gap-5 overflow-hidden">
+    <div className="flex-1 grid grid-cols-1 md:grid-cols-3 gap-5 md:overflow-hidden">
 
       {/* Column 1: Pendientes */}
-      <div className="flex flex-col glass-panel rounded-2xl p-4 shadow-xl overflow-hidden border-t-4 border-amber-500">
+      <div className="flex flex-col glass-panel rounded-2xl p-4 shadow-xl md:overflow-hidden border-t-4 border-amber-500">
         <div className="flex justify-between items-center mb-3 pb-2 border-b border-[color:var(--store-border)]">
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse" />
@@ -181,6 +196,10 @@ return (
                     {order.delivery_type === 'delivery' ? (
                       <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-blue-500/20 text-blue-300">
                         <Truck className="w-3 h-3" /> Delivery
+                      </span>
+                    ) : order.delivery_type === 'dine_in' ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
+                        <UtensilsCrossed className="w-3 h-3" /> Salón / Mesa
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-purple-500/20 text-purple-300">
@@ -243,7 +262,7 @@ return (
       </div>
 
       {/* Column 2: En Preparación */}
-      <div className="flex flex-col glass-panel rounded-2xl p-4 shadow-xl overflow-hidden border-t-4 border-orange-500">
+      <div className="flex flex-col glass-panel rounded-2xl p-4 shadow-xl md:overflow-hidden border-t-4 border-orange-500">
         <div className="flex justify-between items-center mb-3 pb-2 border-b border-[color:var(--store-border)]">
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-orange-500 animate-pulse" />
@@ -328,7 +347,7 @@ return (
       </div>
 
       {/* Column 3: Listos para Despacho */}
-      <div className="flex flex-col glass-panel rounded-2xl p-4 shadow-xl overflow-hidden border-t-4 border-emerald-500">
+      <div className="flex flex-col glass-panel rounded-2xl p-4 shadow-xl md:overflow-hidden border-t-4 border-emerald-500">
         <div className="flex justify-between items-center mb-3 pb-2 border-b border-[color:var(--store-border)]">
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
@@ -376,7 +395,7 @@ return (
                       </span>
                     ) : (
                       <span className="text-emerald-400 text-[11px] font-bold uppercase bg-emerald-500/20 px-2 py-0.5 rounded-full border border-emerald-500/40">
-                        {isDelivery ? 'Listo Despacho' : 'Listo Retiro'}
+                        {isDelivery ? 'Listo Despacho' : order.delivery_type === 'dine_in' ? 'Listo Salón' : 'Listo Retiro'}
                       </span>
                     )}
                   </div>

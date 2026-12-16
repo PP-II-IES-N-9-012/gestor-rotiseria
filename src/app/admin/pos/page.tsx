@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { 
   Search, 
   Plus, 
@@ -18,7 +18,8 @@ import {
   AlertCircle,
   Printer
 } from 'lucide-react'
-import { getProducts, createOrder } from '@/lib/api'
+import { getProducts, createOrder, invalidateCache } from '@/lib/api'
+import { subscribeToStoreRealtime } from '@/lib/realtime'
 import { useAdminRestaurant } from '@/lib/AdminContext'
 
 interface CartItem {
@@ -52,19 +53,51 @@ export default function POSPage() {
   const [successOrder, setSuccessOrder] = useState<any | null>(null)
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
 
+  const acceptsCash = restaurant?.accepts_cash !== false
+  const acceptsTransfer = restaurant?.accepts_transfer !== false
+  const acceptsCard = restaurant?.accepts_card !== false
+  const hasAnyPayment = acceptsCash || acceptsTransfer || acceptsCard
+  const allowCash = hasAnyPayment ? acceptsCash : true
+  const allowTransfer = hasAnyPayment ? acceptsTransfer : true
+  const allowCard = hasAnyPayment ? acceptsCard : true
+  const enabledPaymentCount = [allowCash, allowTransfer, allowCard].filter(Boolean).length
+
   useEffect(() => {
-    async function loadProducts() {
-      try {
-        const data = await getProducts(restaurantId)
-        setProducts(data || [])
-      } catch (error) {
-        console.error("Error loading products", error)
-      } finally {
-        setLoading(false)
-      }
+    if (paymentMethod === 'cash' && !allowCash) {
+      setPaymentMethod(allowTransfer ? 'transfer' : 'card')
+    } else if (paymentMethod === 'transfer' && !allowTransfer) {
+      setPaymentMethod(allowCash ? 'cash' : 'card')
+    } else if (paymentMethod === 'card' && !allowCard) {
+      setPaymentMethod(allowCash ? 'cash' : 'transfer')
     }
-    loadProducts()
+  }, [paymentMethod, allowCash, allowTransfer, allowCard])
+
+  const loadProducts = useCallback(async (silent = false) => {
+    try {
+      if (!silent) setLoading(true)
+      const data = await getProducts(restaurantId)
+      setProducts(data || [])
+    } catch (error) {
+      console.error("Error loading products", error)
+    } finally {
+      setLoading(false)
+    }
   }, [restaurantId])
+
+  useEffect(() => {
+    void loadProducts(false)
+
+    const unsubscribe = subscribeToStoreRealtime(restaurantId, (evt) => {
+      if (evt.type === 'product_update' || evt.type === 'store_config_update') {
+        invalidateCache('products')
+        void loadProducts(true)
+      }
+    })
+
+    return () => {
+      unsubscribe()
+    }
+  }, [restaurantId, loadProducts])
   
   const addToCart = (product: any) => {
     setCart(prev => {
@@ -150,8 +183,9 @@ export default function POSPage() {
   const categories = ['Todas las categorías', ...Array.from(new Set(products.map(p => p.category).filter(Boolean)))]
   
   const filteredProducts = products.filter(p => {
-    const matchesSearch = p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          (p.code && p.code.toLowerCase().includes(searchQuery.toLowerCase()))
+    const q = searchQuery.toLowerCase()
+    const matchesSearch = (p.name || '').toLowerCase().includes(q) ||
+                          (p.code || '').toLowerCase().includes(q)
     const matchesCategory = categoryFilter === 'Todas las categorías' || p.category === categoryFilter
     return matchesSearch && matchesCategory
   })
@@ -225,6 +259,8 @@ export default function POSPage() {
                       <img
                         src={p.image_url}
                         alt={p.name}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
                     ) : (
@@ -464,55 +500,61 @@ export default function POSPage() {
           </div>
 
           {/* Payment Method Switcher */}
-          <div className="grid grid-cols-3 gap-1.5 text-xs">
-            <button 
-              className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl transition-all border font-semibold"
-              style={paymentMethod === 'cash' ? {
-                backgroundColor: `${primaryColor}20`,
-                borderColor: primaryColor,
-                color: primaryColor
-              } : {
-                backgroundColor: 'var(--store-subtle-bg, rgba(30, 41, 59, 0.6))',
-                borderColor: 'var(--store-border, transparent)',
-                color: 'var(--store-text-muted, #94a3b8)'
-              }}
-              onClick={() => setPaymentMethod('cash')}
-            >
-              <Banknote className="w-3.5 h-3.5" />
-              <span>Efectivo</span>
-            </button>
-            <button 
-              className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl transition-all border font-semibold"
-              style={paymentMethod === 'transfer' ? {
-                backgroundColor: `${primaryColor}20`,
-                borderColor: primaryColor,
-                color: primaryColor
-              } : {
-                backgroundColor: 'var(--store-subtle-bg, rgba(30, 41, 59, 0.6))',
-                borderColor: 'var(--store-border, transparent)',
-                color: 'var(--store-text-muted, #94a3b8)'
-              }}
-              onClick={() => setPaymentMethod('transfer')}
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span>Transf/MP</span>
-            </button>
-            <button 
-              className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl transition-all border font-semibold"
-              style={paymentMethod === 'card' ? {
-                backgroundColor: `${primaryColor}20`,
-                borderColor: primaryColor,
-                color: primaryColor
-              } : {
-                backgroundColor: 'var(--store-subtle-bg, rgba(30, 41, 59, 0.6))',
-                borderColor: 'var(--store-border, transparent)',
-                color: 'var(--store-text-muted, #94a3b8)'
-              }}
-              onClick={() => setPaymentMethod('card')}
-            >
-              <CreditCard className="w-3.5 h-3.5" />
-              <span>Tarjeta</span>
-            </button>
+          <div className={`grid gap-1.5 text-xs ${enabledPaymentCount === 1 ? 'grid-cols-1' : enabledPaymentCount === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}>
+            {allowCash && (
+              <button 
+                className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl transition-all border font-semibold"
+                style={paymentMethod === 'cash' ? {
+                  backgroundColor: `${primaryColor}20`,
+                  borderColor: primaryColor,
+                  color: primaryColor
+                } : {
+                  backgroundColor: 'var(--store-subtle-bg, rgba(30, 41, 59, 0.6))',
+                  borderColor: 'var(--store-border, transparent)',
+                  color: 'var(--store-text-muted, #94a3b8)'
+                }}
+                onClick={() => setPaymentMethod('cash')}
+              >
+                <Banknote className="w-3.5 h-3.5" />
+                <span>Efectivo</span>
+              </button>
+            )}
+            {allowTransfer && (
+              <button 
+                className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl transition-all border font-semibold"
+                style={paymentMethod === 'transfer' ? {
+                  backgroundColor: `${primaryColor}20`,
+                  borderColor: primaryColor,
+                  color: primaryColor
+                } : {
+                  backgroundColor: 'var(--store-subtle-bg, rgba(30, 41, 59, 0.6))',
+                  borderColor: 'var(--store-border, transparent)',
+                  color: 'var(--store-text-muted, #94a3b8)'
+                }}
+                onClick={() => setPaymentMethod('transfer')}
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Transf/MP</span>
+              </button>
+            )}
+            {allowCard && (
+              <button 
+                className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl transition-all border font-semibold"
+                style={paymentMethod === 'card' ? {
+                  backgroundColor: `${primaryColor}20`,
+                  borderColor: primaryColor,
+                  color: primaryColor
+                } : {
+                  backgroundColor: 'var(--store-subtle-bg, rgba(30, 41, 59, 0.6))',
+                  borderColor: 'var(--store-border, transparent)',
+                  color: 'var(--store-text-muted, #94a3b8)'
+                }}
+                onClick={() => setPaymentMethod('card')}
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                <span>Tarjeta</span>
+              </button>
+            )}
           </div>
 
           {/* Cash Change Calculator */}

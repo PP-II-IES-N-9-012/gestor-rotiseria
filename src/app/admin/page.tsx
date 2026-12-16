@@ -52,7 +52,7 @@ import {
   formatPaymentMethodLabel
 } from '@/lib/exportOrders'
 import { subscribeToStoreRealtime } from '@/lib/realtime'
-import { useAdminRestaurant, useAdminUserProfile } from '@/lib/AdminContext'
+import { useAdminNavHref, useAdminRestaurant, useAdminUserProfile } from '@/lib/AdminContext'
 import ArqueoCierreCajaModal from './components/ArqueoCierreCajaModal'
 import Link from 'next/link'
 
@@ -88,6 +88,7 @@ function toInputDateValue(date: Date): string {
 export default function AdminDashboard() {
   const restaurant = useAdminRestaurant()
   const userProfile = useAdminUserProfile()
+  const adminHref = useAdminNavHref()
   const restaurantId = restaurant?.id
   const primaryColor = restaurant?.primary_color || '#e59324'
 
@@ -349,7 +350,7 @@ export default function AdminDashboard() {
   const handleRefill = async (itemId: string, itemName: string) => {
     try {
       setRefillLoadingId(itemId)
-      await refillInventory(itemId, 10)
+      await refillInventory(itemId, 10, restaurantId)
       showToast('success', `+10 unidades cargadas a ${itemName}`)
       void loadKpisAndInventory(true, true)
     } catch (error) {
@@ -934,7 +935,7 @@ export default function AdminDashboard() {
 
               <div className="mt-4 pt-3 border-t border-[color:var(--store-border)]">
                 <Link
-                  href="/admin/inventario"
+                  href={adminHref('/admin/inventario')}
                   className="text-xs font-semibold flex items-center justify-between text-[color:var(--store-text-muted)] hover:text-white transition-colors"
                 >
                   <span>Ver inventario completo y movimientos</span>
@@ -1093,7 +1094,7 @@ export default function AdminDashboard() {
 
               <div className="mt-4 pt-3 border-t border-[color:var(--store-border)]">
                 <Link
-                  href="/admin/productos"
+                  href={adminHref('/admin/productos')}
                   className="text-xs font-semibold flex items-center justify-between text-[color:var(--store-text-muted)] hover:text-white transition-colors"
                 >
                   <span>Gestionar catálogo y recetas</span>

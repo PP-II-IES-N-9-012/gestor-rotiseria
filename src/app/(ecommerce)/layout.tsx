@@ -16,6 +16,7 @@ import {
 import { useCartStore } from '@/store/useCartStore'
 import { useState, useEffect } from 'react'
 import { useStoreTenant } from '@/lib/useStoreTenant'
+import { getStoreOpenStatus } from '@/lib/api'
 
   function InstagramIcon({ className = 'w-4 h-4' }: { className?: string }) {
     return (
@@ -87,12 +88,18 @@ import { useStoreTenant } from '@/lib/useStoreTenant'
 }
 
         export default function EcommerceLayout({children}: {children: React.ReactNode }) {
-  const {items} = useCartStore()
+  const {items, ensureTenant} = useCartStore()
         const {restaurant, href, storePath} = useStoreTenant()
         const [mounted, setMounted] = useState(false)
   const cartCount = items.reduce((acc, item) => acc + item.quantity, 0)
 
   useEffect(() => setMounted(true), [])
+
+  useEffect(() => {
+    if (restaurant?.id) {
+      ensureTenant(restaurant.id)
+    }
+  }, [restaurant?.id, ensureTenant])
 
   const primaryColor = restaurant?.primary_color || '#e59324'
   const secondaryColor = restaurant?.secondary_color || '#d34e2c'
@@ -102,6 +109,7 @@ import { useStoreTenant } from '@/lib/useStoreTenant'
     restaurant?.announcement_banner || '🔥 Horno encendido y cocina despachando pedidos en vivo'
   const showAnnouncement = restaurant?.announcement_enabled !== false
   const deliveryTime = restaurant?.estimated_delivery_time || '35-45 min'
+  const storeStatus = getStoreOpenStatus(restaurant)
         // Construir únicamente las redes sociales que fueron configuradas
         const whatsappDigits = (restaurant?.whatsapp_number || '').replace(/[^0-9]/g, '')
         const socialLinks = [
@@ -503,20 +511,20 @@ import { useStoreTenant } from '@/lib/useStoreTenant'
                 <li className="flex items-center gap-2.5">
                   <span
                     className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                      restaurant?.is_store_open === false
+                      !storeStatus.isOpen
                         ? 'bg-rose-500'
                         : 'bg-emerald-400 animate-pulse'
                     }`}
                   />
                   <span
                     className={
-                      restaurant?.is_store_open === false
+                      !storeStatus.isOpen
                         ? 'text-rose-300 font-medium'
                         : 'text-emerald-300 font-medium'
                     }
                   >
-                    {restaurant?.is_store_open === false
-                      ? 'Local cerrado temporalmente'
+                    {!storeStatus.isOpen
+                      ? 'Local cerrado en este momento'
                       : 'Abierto recibiendo pedidos'}
                   </span>
                 </li>

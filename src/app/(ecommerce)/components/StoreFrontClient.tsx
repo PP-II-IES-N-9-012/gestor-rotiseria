@@ -20,7 +20,10 @@ import {
   type ProductItem 
 } from '@/lib/api'
 import { supabase } from '@/lib/supabase'
+import { subscribeToStoreRealtime } from '@/lib/realtime'
 import { useCartStore } from '@/store/useCartStore'
+
+let storefrontChannelSeq = 0
 
 interface StoreFrontClientProps {
   initialRestaurant: RestaurantInfo
@@ -75,10 +78,17 @@ export default function StoreFrontClient({
     window.addEventListener('comandapp-branding-updated', handleUpdate)
     window.addEventListener('storage', handleUpdate)
 
+    const unsubscribeRealtime = subscribeToStoreRealtime(initialRestaurant.id, (evt) => {
+      if (evt.type === 'store_config_update' || evt.type === 'product_update') {
+        handleUpdate()
+      }
+    })
+
     const isDemo = isSampleRestaurantId(initialRestaurant.id)
+    const channelName = `storefront-sync-${initialRestaurant.id}-${++storefrontChannelSeq}-${Math.random().toString(36).slice(2, 7)}`
     const channel = !isDemo
       ? supabase
-          .channel(`storefront-sync-${initialRestaurant.id}`)
+          .channel(channelName)
           .on(
             'postgres_changes',
             { event: '*', schema: 'public', table: 'restaurants', filter: `id=eq.${initialRestaurant.id}` },
@@ -96,7 +106,8 @@ export default function StoreFrontClient({
       cancelled = true
       window.removeEventListener('comandapp-branding-updated', handleUpdate)
       window.removeEventListener('storage', handleUpdate)
-      if (channel) supabase.removeChannel(channel)
+      unsubscribeRealtime()
+      if (channel) supabase.removeChannel(channel).catch(() => {})
     }
   }, [initialRestaurant, initialProducts, ensureTenant])
 

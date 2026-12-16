@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { 
   UtensilsCrossed, 
   Plus, 
@@ -27,10 +27,14 @@ import {
   getAllInventory,
   uploadRestaurantMedia,
   invalidateCache,
+  isSampleRestaurantId,
   type ProductItem 
 } from '@/lib/api'
+import { subscribeToStoreRealtime } from '@/lib/realtime'
 import { useAdminRestaurant } from '@/lib/AdminContext'
 import { supabase } from '@/lib/supabase'
+
+let prodChannelSeq = 0
 
 interface RecipeRow {
   inventory_item_id: string
@@ -81,7 +85,21 @@ export default function AdminProductsPage() {
   const [formError, setFormError] = useState('')
   const [uploadingImage, setUploadingImage] = useState(false)
   const [showManualUrl, setShowManualUrl] = useState(false)
+  const [pageFeedback, setPageFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const showFeedback = useCallback((type: 'success' | 'error', text: string) => {
+    setPageFeedback({ type, text })
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current)
+    feedbackTimerRef.current = setTimeout(() => setPageFeedback(null), 4000)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current)
+    }
+  }, [])
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -100,9 +118,9 @@ export default function AdminProductsPage() {
     }
   }
 
-  const loadData = async () => {
+  const loadData = useCallback(async (silent = false) => {
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       const [prods, inv] = await Promise.all([
         getAdminProducts(restaurantId),
         getAllInventory(restaurantId)
@@ -114,29 +132,46 @@ export default function AdminProductsPage() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [restaurantId])
 
   useEffect(() => {
-    loadData()
+    void loadData(false)
     if (!restaurantId) return
+
+    const unsubscribeRealtime = subscribeToStoreRealtime(restaurantId, (evt) => {
+      if (evt.type === 'product_update' || evt.type === 'inventory_update') {
+        invalidateCache('admin_products')
+        invalidateCache('products')
+        invalidateCache('all_inventory')
+        void loadData(true)
+      }
+    })
+
+    if (isSampleRestaurantId(restaurantId)) {
+      return () => {
+        unsubscribeRealtime()
+      }
+    }
+
+    const channelName = `admin-products-sync-${restaurantId}-${++prodChannelSeq}-${Math.random().toString(36).slice(2, 6)}`
     const channel = supabase
-      .channel(`admin-products-sync-${restaurantId}`)
+      .channel(channelName)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'products', filter: `restaurant_id=eq.${restaurantId}` },
         () => {
           invalidateCache('admin_products')
           invalidateCache('products')
-          loadData()
+          void loadData(true)
         }
       )
       .subscribe()
 
     return () => {
-      supabase.removeChannel(channel)
+      unsubscribeRealtime()
+      supabase.removeChannel(channel).catch(() => {})
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [restaurantId])
+  }, [restaurantId, loadData])
 
   const openCreateModal = () => {
     setEditingId(null)
@@ -157,8 +192,8 @@ export default function AdminProductsPage() {
 
   const openEditModal = (product: ProductItem) => {
     setEditingId(product.id)
-    setFormName(product.name)
-    setFormCode(product.code)
+    setFormName(product.name || '')
+    setFormCode(product.code || '')
     setFormCategory(product.category || 'Varios')
     setFormPrice(Number(product.price) || 0)
     setFormDescription(product.description || '')
@@ -180,7 +215,7 @@ export default function AdminProductsPage() {
 
   const handleAddRecipeItem = () => {
     if (inventoryList.length === 0) {
-      alert('Primero debes agregar insumos en la sección de Inventario.')
+      setFormError('Primero debes agregar insumos en la sección de Inventario.')
       return
     }
     // Seleccionar por defecto el primer insumo que aún no esté en la receta
@@ -251,11 +286,12 @@ export default function AdminProductsPage() {
 
   const handleToggleAvailable = async (product: ProductItem) => {
     try {
-      await toggleProductAvailability(product.id, !product.is_available)
+      await toggleProductAvailability(product.id, !product.is_available, restaurantId)
       setProducts(prev => prev.map(p => p.id === product.id ? { ...p, is_available: !p.is_available } : p))
+      showFeedback('success', `"${product.name}" ${!product.is_available ? 'activado en carta' : 'pausado'}.`)
     } catch (err) {
       console.error('Error toggling availability:', err)
-      alert('No se pudo cambiar la disponibilidad.')
+      showFeedback('error', 'No se pudo cambiar la disponibilidad del plato.')
     }
   }
 
@@ -265,23 +301,43 @@ export default function AdminProductsPage() {
     try {
       await deleteProduct(product.id, restaurantId)
       setProducts(prev => prev.filter(p => p.id !== product.id))
+      showFeedback('success', `"${product.name}" eliminado del catálogo.`)
     } catch (err) {
       console.error('Error deleting product:', err)
-      alert('No se pudo eliminar el plato.')
+      showFeedback('error', 'No se pudo eliminar el plato.')
     }
   }
 
   // Filtrado
   const categories = ['Todas', ...Array.from(new Set(products.map(p => p.category).filter(Boolean)))]
   const filteredProducts = products.filter(p => {
-    const matchesSearch = p.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                          p.code.toLowerCase().includes(searchQuery.toLowerCase())
+    const q = searchQuery.toLowerCase()
+    const matchesSearch = (p.name || '').toLowerCase().includes(q) || 
+                          (p.code || '').toLowerCase().includes(q) ||
+                          (p.category || '').toLowerCase().includes(q)
     const matchesCategory = categoryFilter === 'Todas' || p.category === categoryFilter
     return matchesSearch && matchesCategory
   })
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
+
+      {pageFeedback && (
+        <div
+          className={`fixed bottom-6 right-6 z-50 max-w-sm px-4 py-3 rounded-2xl shadow-2xl border flex items-center gap-2.5 text-xs font-semibold animate-in fade-in ${
+            pageFeedback.type === 'success'
+              ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100'
+              : 'bg-rose-950/95 border-rose-500/50 text-rose-100'
+          }`}
+        >
+          {pageFeedback.type === 'success' ? (
+            <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          )}
+          <span>{pageFeedback.text}</span>
+        </div>
+      )}
       
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -415,6 +471,8 @@ export default function AdminProductsPage() {
                       <img 
                         src={product.image_url} 
                         alt={product.name}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 brightness-90 group-hover:brightness-100"
                       />
                     ) : (

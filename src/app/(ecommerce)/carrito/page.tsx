@@ -1,12 +1,26 @@
 'use client'
 
 import { useCartStore } from '@/store/useCartStore'
-import { Minus, Plus, Trash2, ArrowRight, Utensils, Sparkles, ChefHat, CheckCircle2, Copy, Check } from 'lucide-react'
+import { Minus, Plus, Trash2, ArrowRight, Utensils, ChefHat, CheckCircle2, Copy, Check, AlertCircle } from 'lucide-react'
 import Link from 'next/link'
 import { useState, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
 import { createOrder, getStoreOpenStatus } from '@/lib/api'
 import { useStoreTenant } from '@/lib/useStoreTenant'
+
+/**
+ * Extrae el valor numérico de un costo de envío (ej: "$1.500" -> 1500, "Gratis" -> 0).
+ */
+function parseNumericShippingCost(raw?: string | null): number {
+  if (!raw) return 0
+  const text = raw.trim().toLowerCase()
+  if (!text || text.includes('gratis') || text.includes('sin cargo') || text.includes('coordinar') || text.includes('convenir')) {
+    return 0
+  }
+  const digitsOnly = text.replace(/[^0-9]/g, '')
+  if (!digitsOnly) return 0
+  const parsed = Number(digitsOnly)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+}
 
 export default function CartPage() {
   const { items, updateQuantity, removeItem, total, clearCart } = useCartStore()
@@ -16,7 +30,7 @@ export default function CartPage() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [orderDone, setOrderDone] = useState<any>(null)
   const [copiedCode, setCopiedCode] = useState(false)
-  const router = useRouter()
+  const [checkoutError, setCheckoutError] = useState<string | null>(null)
 
   const [formData, setFormData] = useState({
     name: '',
@@ -28,6 +42,19 @@ export default function CartPage() {
   })
 
   useEffect(() => setMounted(true), [])
+
+  // Auto-seleccionar el primer medio de pago habilitado por el comercio
+  useEffect(() => {
+    if (!restaurant) return
+    const enabledMethods: string[] = []
+    if (restaurant.accepts_cash !== false) enabledMethods.push('cash')
+    if (restaurant.accepts_transfer !== false) enabledMethods.push('mercadopago')
+    if (restaurant.accepts_card !== false) enabledMethods.push('card')
+
+    if (enabledMethods.length > 0 && !enabledMethods.includes(formData.paymentMethod)) {
+      setFormData((prev) => ({ ...prev, paymentMethod: enabledMethods[0] }))
+    }
+  }, [restaurant, formData.paymentMethod])
 
   if (!mounted) return null
 
@@ -123,26 +150,34 @@ export default function CartPage() {
   }
 
   const subtotal = total()
-  const cashDiscountPct = formData.paymentMethod === 'cash' ? Number(restaurant?.cash_discount_percentage || 0) : 0
+  const cashDiscountPct =
+    formData.paymentMethod === 'cash' && restaurant?.accepts_cash !== false
+      ? Number(restaurant?.cash_discount_percentage || 0)
+      : 0
   const discountAmount = cashDiscountPct > 0 ? Math.round((subtotal * cashDiscountPct) / 100) : 0
-  const finalTotal = Math.max(0, subtotal - discountAmount)
+  const shippingCost = formData.deliveryType === 'delivery' ? parseNumericShippingCost(restaurant?.delivery_cost) : 0
+  const finalTotal = Math.max(0, subtotal - discountAmount + shippingCost)
   const storeStatus = getStoreOpenStatus(restaurant)
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault()
+    setCheckoutError(null)
+
     if (tenant && !restaurant) {
-      alert("No pudimos identificar el local de esta tienda. Recargá la página e intentá nuevamente.")
+      setCheckoutError('No pudimos identificar el local de esta tienda. Recargá la página e intentá nuevamente.')
       return
     }
 
     const currentStatus = getStoreOpenStatus(restaurant)
     if (!currentStatus.isOpen) {
-      alert(currentStatus.message)
+      setCheckoutError(currentStatus.message)
       return
     }
 
     if (restaurant && restaurant.min_order_amount && subtotal < Number(restaurant.min_order_amount)) {
-      alert(`El pedido mínimo para este local es de $${Number(restaurant.min_order_amount).toLocaleString()}.`)
+      setCheckoutError(
+        `El pedido mínimo para este local es de $${Number(restaurant.min_order_amount).toLocaleString('es-AR')} (actual: $${subtotal.toLocaleString('es-AR')}).`
+      )
       return
     }
 
@@ -152,11 +187,11 @@ export default function CartPage() {
       const newOrder = await createOrder({
         delivery_type: formData.deliveryType,
         total_amount: finalTotal,
-        guest_name: formData.name,
-        guest_phone: formData.phone,
-        guest_address: formData.address,
+        guest_name: formData.name.trim(),
+        guest_phone: formData.phone.trim(),
+        guest_address: formData.deliveryType === 'delivery' ? formData.address.trim() : '',
         payment_method: formData.paymentMethod,
-        notes: formData.notes
+        notes: formData.notes.trim()
       }, items.map(item => ({
         product_id: item.id,
         quantity: item.quantity,
@@ -167,8 +202,8 @@ export default function CartPage() {
       clearCart()
       setOrderDone(newOrder)
     } catch (error) {
-      console.error("Error al crear el pedido", error)
-      alert("Hubo un error al procesar el pedido. Por favor intenta nuevamente.")
+      console.error('Error al crear el pedido', error)
+      setCheckoutError('Hubo un error al procesar el pedido. Por favor intentá nuevamente.')
     } finally {
       setIsSubmitting(false)
     }
@@ -276,6 +311,13 @@ export default function CartPage() {
                 Sin Registro
               </span>
             </div>
+
+            {checkoutError && (
+              <div className="mb-4 p-3 rounded-xl bg-rose-950/80 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>{checkoutError}</span>
+              </div>
+            )}
 
             <div className="space-y-4 mb-6">
               <div>
@@ -414,7 +456,13 @@ export default function CartPage() {
               )}
               <div className="flex justify-between items-center text-xs" style={{ color: 'var(--store-text-muted, #8c6f59)' }}>
                 <span>Costo de envío</span>
-                <span>{formData.deliveryType === 'delivery' ? (restaurant?.delivery_cost || 'A coordinar') : '¡Gratis! (Retiro)'}</span>
+                <span>
+                  {formData.deliveryType === 'delivery'
+                    ? shippingCost > 0
+                      ? `$${shippingCost.toLocaleString('es-AR')}`
+                      : restaurant?.delivery_cost || 'A coordinar'
+                    : '¡Gratis! (Retiro)'}
+                </span>
               </div>
               <div
                 className="flex justify-between items-center text-xl font-bold font-rustic pt-2 border-t"

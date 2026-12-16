@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { getRestaurant, mergeBranding, invalidateCache, type RestaurantInfo } from '@/lib/api'
 import { getClientTenant, tenantPath } from '@/lib/tenant'
+import { isLocalOnlyRestaurantId, subscribeToStoreRealtime } from '@/lib/realtime'
 import { supabase } from '@/lib/supabase'
 
 let tenantChannelSeq = 0
@@ -24,46 +25,63 @@ export function useStoreTenant() {
     const slug = getClientTenant()
     setTenant(slug)
 
-    const load = async () => {
-      if (!slug) {
-        const def = await getRestaurant('don-carlos')
-        if (cancelled) return
-        setRestaurant(mergeBranding(def))
-        setReady(true)
-        return
-      }
-      const r = await getRestaurant(slug)
-      if (cancelled) return
-      setRestaurant(r ? mergeBranding(r) : null)
+    const load = async (): Promise<RestaurantInfo | null> => {
+      const target = slug || 'don-carlos'
+      const r = await getRestaurant(target)
+      if (cancelled) return null
+      const merged = r ? mergeBranding(r) : null
+      setRestaurant(merged)
       setReady(true)
+      return merged
     }
-
-    load()
 
     const handleBrandingUpdate = () => {
       invalidateCache('restaurant')
       invalidateCache('restaurant_strict')
-      load()
+      void load()
     }
+
+    let pgChannel: ReturnType<typeof supabase.channel> | null = null
+    let unsubscribeRealtime: (() => void) | null = null
+
+    void load().then((loaded) => {
+      if (cancelled || !loaded?.id) return
+
+      unsubscribeRealtime = subscribeToStoreRealtime(loaded.id, (evt) => {
+        if (evt.type === 'store_config_update') {
+          handleBrandingUpdate()
+        }
+      })
+
+      if (!isLocalOnlyRestaurantId(loaded.id)) {
+        const channelName = `store-tenant-sync-${loaded.id}-${++tenantChannelSeq}-${Math.random().toString(36).slice(2, 8)}`
+        pgChannel = supabase
+          .channel(channelName)
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'restaurants',
+              filter: `id=eq.${loaded.id}`
+            },
+            () => handleBrandingUpdate()
+          )
+          .subscribe()
+      }
+    })
 
     window.addEventListener('comandapp-branding-updated', handleBrandingUpdate)
     window.addEventListener('storage', handleBrandingUpdate)
-
-    const channelName = `store-tenant-sync-${slug || 'default'}-${++tenantChannelSeq}-${Math.random().toString(36).slice(2, 8)}`
-    const channel = supabase
-      .channel(channelName)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'restaurants' },
-        () => handleBrandingUpdate()
-      )
-      .subscribe()
 
     return () => {
       cancelled = true
       window.removeEventListener('comandapp-branding-updated', handleBrandingUpdate)
       window.removeEventListener('storage', handleBrandingUpdate)
-      supabase.removeChannel(channel).catch(() => {})
+      if (unsubscribeRealtime) unsubscribeRealtime()
+      if (pgChannel) {
+        supabase.removeChannel(pgChannel).catch(() => {})
+      }
     }
   }, [pathname])
 

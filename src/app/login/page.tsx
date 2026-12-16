@@ -3,14 +3,15 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Flame, Loader2, Lock, Mail, ArrowLeft } from 'lucide-react'
+import { Flame, Loader2, Lock, Mail, ArrowLeft, Eye, EyeOff } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { getRestaurant, getRestaurantStrict, type RestaurantInfo } from '@/lib/api'
-import { buildTenantUrl, getClientTenant, isOnTenantHost, matchRootDomain } from '@/lib/tenant'
+import { buildTenantUrl, getClientTenant, isOnTenantHost, matchRootDomain, tenantPath } from '@/lib/tenant'
 
 export default function LoginPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [tenantInfo, setTenantInfo] = useState<RestaurantInfo | null>(null)
@@ -89,7 +90,7 @@ export default function LoginPage() {
 
       // Si ya está en el subdominio o parámetro correcto de su restaurante
       if (hostTenant && hostTenant === targetSubdomain) {
-        router.push(defaultTarget)
+        router.push(tenantPath(defaultTarget, targetSubdomain))
         return
       }
 
@@ -110,7 +111,11 @@ export default function LoginPage() {
       
     } catch (err: any) {
       console.error(err)
-      setError(err.message || 'Error al iniciar sesión. Verifica tus credenciales.')
+      setError(
+        err?.message === 'Invalid login credentials'
+          ? 'Correo o contraseña incorrectos. Verificá tus datos e intentá nuevamente.'
+          : err?.message || 'Error al iniciar sesión. Verifica tus credenciales.'
+      )
     } finally {
       setLoading(false)
     }
@@ -173,13 +178,22 @@ export default function LoginPage() {
                   <Lock className="h-4 w-4 text-[#7d6553]" />
                 </div>
                 <input
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full bg-[#17120e] border border-[#44352a] rounded-xl pl-10 pr-4 py-3 text-white text-sm placeholder-[#6d5645] focus:outline-none focus:border-[#e59324] transition-all"
+                  className="w-full bg-[#17120e] border border-[#44352a] rounded-xl pl-10 pr-11 py-3 text-white text-sm placeholder-[#6d5645] focus:outline-none focus:border-[#e59324] transition-all"
                   placeholder="••••••••"
                   required
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-[#8c6f59] hover:text-[#e59324] transition-colors"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
             </div>
 
