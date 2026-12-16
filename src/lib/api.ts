@@ -1486,22 +1486,147 @@ export async function createOrder(
   return enrichedOrder
 }
 
-// Para seguimiento público
-export async function getOrderById(orderId: string, restaurantId?: string) {
-  const cleanId = orderId.trim()
-  const memMatch =
-    inMemoryCreatedOrders.find((o) => o.id === cleanId) ||
-    getRecentOrderLocal(cleanId)
+export type OrderStatus = 'pending' | 'preparing' | 'ready' | 'delivering' | 'completed' | 'cancelled'
 
-  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-  if (!uuidRegex.test(cleanId)) {
-    return memMatch || null
+export const VALID_ORDER_STATUSES: ReadonlySet<OrderStatus> = new Set<OrderStatus>([
+  'pending',
+  'preparing',
+  'ready',
+  'delivering',
+  'completed',
+  'cancelled'
+])
+
+export interface PublicTrackedOrderItem {
+  quantity: number
+  unit_price: number
+  products: { name: string }
+}
+
+export interface PublicTrackedOrder {
+  id: string
+  short_code: string
+  restaurant_id?: string
+  status: OrderStatus
+  delivery_type: 'delivery' | 'local_pickup' | 'dine_in' | string
+  total_amount: number
+  payment_method?: string
+  created_at: string
+  guest_name?: string
+  notes?: string
+  order_items: PublicTrackedOrderItem[]
+}
+
+function sanitizePublicOrder(raw: any): PublicTrackedOrder {
+  const safeId = String(raw?.id || '')
+  const rawStatus = String(raw?.status || 'pending').toLowerCase() as OrderStatus
+  const safeStatus: OrderStatus = VALID_ORDER_STATUSES.has(rawStatus) ? rawStatus : 'pending'
+  const rawItems = Array.isArray(raw?.order_items) ? raw.order_items : []
+
+  // Ocultar sufijo interno " | Ítems: ..." si se usó como respaldo en notas
+  const rawNotes = typeof raw?.notes === 'string' ? raw.notes : ''
+  const cleanNotes = rawNotes
+    .replace(/\s*\|\s*Ítems:.*$/i, '')
+    .replace(/^Ítems:.*$/i, '')
+    .trim()
+
+  return {
+    id: safeId,
+    short_code: safeId.split('-')[0].toUpperCase(),
+    restaurant_id: typeof raw?.restaurant_id === 'string' ? raw.restaurant_id : undefined,
+    status: safeStatus,
+    delivery_type: typeof raw?.delivery_type === 'string' ? raw.delivery_type : 'local_pickup',
+    total_amount: Number(raw?.total_amount) || 0,
+    payment_method: typeof raw?.payment_method === 'string' ? raw.payment_method : undefined,
+    created_at: typeof raw?.created_at === 'string' ? raw.created_at : new Date().toISOString(),
+    guest_name: typeof raw?.guest_name === 'string' ? raw.guest_name.trim() : undefined,
+    notes: cleanNotes || undefined,
+    order_items: rawItems.map((it: any) => ({
+      quantity: Math.max(1, Number(it?.quantity) || 1),
+      unit_price: Number(it?.unit_price) || 0,
+      products: {
+        name: String(it?.products?.name || 'Plato artesanal')
+      }
+    }))
+  }
+}
+
+// Para seguimiento público (acepta UUID completo o código corto ej: #B326ADF8)
+export async function getOrderById(
+  orderId: string,
+  restaurantId?: string
+): Promise<PublicTrackedOrder | null> {
+  const rawInput = (orderId || '').trim().replace(/^#+/, '').trim()
+  if (!rawInput || rawInput.length < 5 || rawInput.length > 64) {
+    return null
+  }
+
+  // Validar caracteres permitidos (evita inyección o consultas basura)
+  if (!/^[a-z0-9-]+$/i.test(rawInput)) {
+    return null
+  }
+
+  const normalizedLower = rawInput.toLowerCase()
+  const hexOnly = normalizedLower.replace(/-/g, '')
+  const isFullUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(normalizedLower)
+  const isShortHexCode = !isFullUuid && /^[0-9a-f]{5,12}$/i.test(hexOnly)
+
+  const recentPool = getRecentLocalOrders()
+  const allLocalPool = [...recentPool, ...SAMPLE_ADMIN_ORDERS, ...SAMPLE_HISTORICAL_ORDERS]
+
+  const matchLocal = (o: any) => {
+    if (!o?.id) return false
+    const oid = String(o.id).toLowerCase()
+    if (oid === normalizedLower || oid.startsWith(normalizedLower)) return true
+    if (isShortHexCode && oid.replace(/-/g, '').startsWith(hexOnly)) return true
+    return false
+  }
+
+  const localCandidate =
+    inMemoryCreatedOrders.find(matchLocal) ||
+    getRecentOrderLocal(normalizedLower) ||
+    allLocalPool.find(matchLocal) ||
+    null
+
+  // En modo demo o con IDs de muestra (no UUID), resolver desde memoria/localStorage
+  const isDemoTenant = isSampleRestaurantId(restaurantId)
+  if ((!isFullUuid && !isShortHexCode) || isDemoTenant) {
+    if (localCandidate) {
+      return sanitizePublicOrder(enrichOrderItemsFallback(localCandidate, recentPool))
+    }
+    if (normalizedLower === FALLBACK_RESTAURANT.id.toLowerCase() || (isShortHexCode && FALLBACK_RESTAURANT.id.toLowerCase().startsWith(hexOnly))) {
+      return sanitizePublicOrder({
+        id: FALLBACK_RESTAURANT.id,
+        restaurant_id: restaurantId || FALLBACK_RESTAURANT.id,
+        guest_name: 'Carlos Mendoza',
+        delivery_type: 'delivery',
+        status: 'preparing',
+        total_amount: 19700,
+        payment_method: 'cash',
+        created_at: new Date(Date.now() - 15 * 60000).toISOString(),
+        notes: 'Entregar con pan casero y salsa criolla extra.',
+        order_items: [
+          { quantity: 1, unit_price: 12500, products: { name: 'Pollo al Spiedo al Limón y Finas Hierbas' } },
+          { quantity: 6, unit_price: 1200, products: { name: 'Empanadas Caseras Criollas a Cuchillo' } },
+          { quantity: 1, unit_price: 4900, products: { name: 'Porción de Papas Fritas Rústicas a la Provenzal' } }
+        ]
+      })
+    }
+    return null
   }
 
   let builder = supabase
     .from('orders')
     .select(`
-      *,
+      id,
+      restaurant_id,
+      status,
+      delivery_type,
+      total_amount,
+      payment_method,
+      created_at,
+      guest_name,
+      notes,
       order_items (
         quantity,
         unit_price,
@@ -1511,46 +1636,41 @@ export async function getOrderById(orderId: string, restaurantId?: string) {
         )
       )
     `)
-    .eq('id', cleanId)
 
-  if (restaurantId) {
+  if (isFullUuid) {
+    builder = builder.eq('id', normalizedLower)
+  } else {
+    // Rango B-tree nativo de UUID en PostgreSQL (O(log N), sin cast a texto ni migraciones)
+    const paddedMin = hexOnly.padEnd(32, '0')
+    const paddedMax = hexOnly.padEnd(32, 'f')
+    const formatUuid = (h: string) =>
+      `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`
+    builder = builder
+      .gte('id', formatUuid(paddedMin))
+      .lte('id', formatUuid(paddedMax))
+      .order('created_at', { ascending: false })
+      .limit(1)
+  }
+
+  if (restaurantId && !isSampleRestaurantId(restaurantId)) {
     builder = builder.eq('restaurant_id', restaurantId)
   }
 
-  const query = builder.maybeSingle().then(({ data, error }) => {
-    if (!error && data) {
-      if ((!data.order_items || data.order_items.length === 0) && memMatch?.order_items) {
-        return { ...data, order_items: memMatch.order_items }
-      }
-      return data
+  const query = builder.then(({ data, error }) => {
+    if (error || !data || data.length === 0) return null
+    const row = Array.isArray(data) ? data[0] : data
+    if (!row) return null
+    const enriched = enrichOrderItemsFallback(row, recentPool)
+    if ((!enriched.order_items || enriched.order_items.length === 0) && localCandidate?.order_items) {
+      enriched.order_items = localCandidate.order_items
     }
-    return null
+    return sanitizePublicOrder(enriched)
   })
 
-  // Solo usar orden de demostración si se consulta explícitamente el ID de ejemplo de la documentación
-  const demoFallback =
-    cleanId === FALLBACK_RESTAURANT.id
-      ? {
-          id: FALLBACK_RESTAURANT.id,
-          restaurant_id: restaurantId || FALLBACK_RESTAURANT.id,
-          guest_name: 'Carlos Mendoza',
-          guest_phone: '+54 9 11 5566-7788',
-          delivery_type: 'delivery',
-          guest_address: 'Av. San Martín 1420, Piso 4 Depto B',
-          status: 'preparing',
-          total_amount: 19700,
-          created_at: new Date(Date.now() - 15 * 60000).toISOString(),
-          notes: 'Por favor entregar con pan casero y salsa criolla extra.',
-          order_items: [
-            { quantity: 1, unit_price: 12500, products: { name: 'Pollo al Spiedo al Limón y Finas Hierbas' } },
-            { quantity: 6, unit_price: 8000, products: { name: 'Empanadas Caseras Criollas a Cuchillo' } },
-            { quantity: 1, unit_price: 4900, products: { name: 'Porción de Papas Fritas Rústicas a la Provenzal' } }
-          ]
-        }
-      : null
-
-  const fallback = memMatch || demoFallback
-  const result = await withTimeout(query, 4000, fallback)
+  const fallback = localCandidate
+    ? sanitizePublicOrder(enrichOrderItemsFallback(localCandidate, recentPool))
+    : null
+  const result = await withTimeout(query, 5000, fallback)
   return result || fallback
 }
 
@@ -1668,33 +1788,63 @@ export async function getOrdersByStatus(statuses: string[], restaurantId?: strin
   return result
 }
 
-export async function updateOrderStatus(orderId: string, status: string) {
+export async function updateOrderStatus(
+  orderId: string,
+  status: string,
+  restaurantId?: string
+) {
+  const normalizedStatus = String(status || '').toLowerCase().trim() as OrderStatus
+  if (!VALID_ORDER_STATUSES.has(normalizedStatus)) {
+    throw new Error(`Estado de pedido inválido: ${status}`)
+  }
+
   const memOrder = inMemoryCreatedOrders.find((o) => o.id === orderId)
   if (memOrder) {
-    memOrder.status = status
+    memOrder.status = normalizedStatus
   }
-  updateRecentLocalOrderStatus(orderId, status)
+  const sampleAdmin = SAMPLE_ADMIN_ORDERS.find((o) => o.id === orderId)
+  if (sampleAdmin) {
+    sampleAdmin.status = normalizedStatus
+  }
+  const sampleHist = SAMPLE_HISTORICAL_ORDERS.find((o) => o.id === orderId)
+  if (sampleHist) {
+    sampleHist.status = normalizedStatus
+  }
+
+  updateRecentLocalOrderStatus(orderId, normalizedStatus)
   const localOrder = getRecentOrderLocal(orderId)
   if (localOrder) {
-    saveRecentOrderLocal({ ...localOrder, status })
+    saveRecentOrderLocal({ ...localOrder, status: normalizedStatus })
   }
-  try {
-    const { error } = await supabase
+
+  const resolvedRestaurantId = restaurantId || memOrder?.restaurant_id || localOrder?.restaurant_id
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)
+
+  if (isUuid && !isSampleRestaurantId(resolvedRestaurantId)) {
+    let builder = supabase
       .from('orders')
-      .update({ status })
+      .update({ status: normalizedStatus })
       .eq('id', orderId)
 
-    if (error) throw error
-  } catch (err) {
-    console.warn('Mock updating order status', orderId, status)
+    if (resolvedRestaurantId) {
+      builder = builder.eq('restaurant_id', resolvedRestaurantId)
+    }
+
+    const { error } = await builder
+    if (error) {
+      console.error('Error updating order status in DB:', error)
+      throw error
+    }
   }
+
   invalidateCache('orders')
   invalidateCache('today_orders')
   invalidateCache('orders_period')
   void emitRealtimeStoreEvent({
     type: 'order_status',
+    restaurantId: resolvedRestaurantId,
     orderId,
-    status
+    status: normalizedStatus
   })
 }
 
@@ -1931,7 +2081,14 @@ export async function getAllInventory(restaurantId?: string) {
 // GERENCIA KPI & HISTORICAL ANALYTICS
 // ============================================================================
 
-export type TimePeriod = 'today' | 'week' | 'month' | 'all'
+export type TimePeriod = 'today' | 'week' | 'month' | 'custom' | 'all'
+
+export interface DateRangeFilter {
+  startDate?: Date | null
+  endDate?: Date | null
+  month?: number // 0-11
+  year?: number
+}
 
 export interface HourlyOrDailyStat {
   label: string
@@ -1954,17 +2111,121 @@ export interface GerenciaStats {
   averageTicket: number
   completedOrders: number
   pendingOrPreparingOrders: number
+  cancelledOrders: number
+  cancelledSales: number
   cashSales: number
   cashOrdersCount: number
+  transferSales: number
+  transferOrdersCount: number
+  mercadopagoSales: number
+  mercadopagoOrdersCount: number
+  cardOnlySales: number
+  cardOnlyOrdersCount: number
   cardSales: number
   cardOrdersCount: number
   deliverySales: number
   deliveryOrdersCount: number
   pickupSales: number
   pickupOrdersCount: number
+  firstOrderAt: string | null
+  lastOrderAt: string | null
   chartData: HourlyOrDailyStat[]
   topProducts: TopProductStat[]
   orders: any[]
+}
+
+export interface PaginatedOrdersParams {
+  restaurantId?: string
+  period?: TimePeriod
+  dateRange?: DateRangeFilter
+  page?: number
+  pageSize?: number
+  search?: string
+  status?: string
+  paymentMethod?: string
+}
+
+export interface PaginatedOrdersResult {
+  orders: any[]
+  totalCount: number
+  page: number
+  pageSize: number
+  totalPages: number
+}
+
+export function resolvePeriodDateRange(
+  period: TimePeriod,
+  dateRange?: DateRangeFilter
+): { startDate: Date | null; endDate: Date | null; label: string; exportTag: string } {
+  const now = new Date()
+  const monthNamesFull = [
+    'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+    'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+  ]
+
+  if (period === 'today') {
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
+    const tag = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    return { startDate: start, endDate: end, label: 'Jornada de Hoy (En vivo)', exportTag: tag }
+  }
+
+  if (period === 'week') {
+    const start = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000)
+    start.setHours(0, 0, 0, 0)
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
+    return { startDate: start, endDate: end, label: 'Últimos 7 Días', exportTag: 'ultimos-7-dias' }
+  }
+
+  if (period === 'month') {
+    const year = typeof dateRange?.year === 'number' ? dateRange.year : now.getFullYear()
+    const month = typeof dateRange?.month === 'number' ? dateRange.month : now.getMonth()
+    const start = new Date(year, month, 1, 0, 0, 0, 0)
+    const end = new Date(year, month + 1, 0, 23, 59, 59, 999)
+    const tag = `${year}-${String(month + 1).padStart(2, '0')}`
+    return {
+      startDate: start,
+      endDate: end,
+      label: `${monthNamesFull[month]} ${year}`,
+      exportTag: tag
+    }
+  }
+
+  if (period === 'custom') {
+    const start = dateRange?.startDate ? new Date(dateRange.startDate) : null
+    const end = dateRange?.endDate ? new Date(dateRange.endDate) : null
+    if (start) start.setHours(0, 0, 0, 0)
+    if (end) end.setHours(23, 59, 59, 999)
+    const fmt = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    const label =
+      start && end
+        ? `Del ${start.toLocaleDateString('es-AR')} al ${end.toLocaleDateString('es-AR')}`
+        : start
+          ? `Desde ${start.toLocaleDateString('es-AR')}`
+          : end
+            ? `Hasta ${end.toLocaleDateString('es-AR')}`
+            : 'Rango Personalizado'
+    const tag =
+      start && end
+        ? `${fmt(start)}_a_${fmt(end)}`
+        : start
+          ? `desde_${fmt(start)}`
+          : end
+            ? `hasta_${fmt(end)}`
+            : 'rango-personalizado'
+    return { startDate: start, endDate: end, label, exportTag: tag }
+  }
+
+  return { startDate: null, endDate: null, label: 'Historial General Consolidado', exportTag: 'historico-completo' }
+}
+
+function classifyPaymentMethod(method?: string | null): 'cash' | 'transfer' | 'mercadopago' | 'card' {
+  const pm = (method || '').toLowerCase().trim()
+  if (pm === 'cash' || pm === 'efectivo') return 'cash'
+  if (pm === 'transfer' || pm === 'transferencia') return 'transfer'
+  if (pm === 'mercadopago' || pm === 'mp' || pm === 'qr') return 'mercadopago'
+  return 'card'
 }
 
 export const SAMPLE_HISTORICAL_ORDERS = [
@@ -2116,40 +2377,30 @@ export const SAMPLE_HISTORICAL_ORDERS = [
 
 export async function getOrdersByPeriod(
   restaurantId?: string,
-  period: TimePeriod = 'today'
+  period: TimePeriod = 'today',
+  dateRange?: DateRangeFilter
 ): Promise<any[]> {
   const isSample = isSampleRestaurantId(restaurantId)
-  const cacheKey = `orders_period:${restaurantId || 'demo'}:${period}`
+  const { startDate, endDate, exportTag } = resolvePeriodDateRange(period, dateRange)
+  const cacheKey = `orders_period:${restaurantId || 'demo'}:${period}:${exportTag}`
   const cached = getCached<any[]>(cacheKey)
   if (cached) return cached
 
-  let startDate: Date | null = null
-  const now = new Date()
-
-  if (period === 'today') {
-    startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
-  } else if (period === 'week') {
-    startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
-    startDate.setHours(0, 0, 0, 0)
-  } else if (period === 'month') {
-    startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
-    startDate.setHours(0, 0, 0, 0)
+  const recentPool = getRecentLocalOrders()
+  const matchesDate = (iso: string) => {
+    const d = new Date(iso)
+    if (startDate && d < startDate) return false
+    if (endDate && d > endDate) return false
+    return true
   }
 
-  const recentPool = getRecentLocalOrders()
-
   if (isSample || !restaurantId) {
-    const demoLocal = recentPool.filter((o) => {
-      if (!isSampleRestaurantId(o.restaurant_id)) return false
-      if (!startDate) return true
-      return new Date(o.created_at) >= startDate
-    })
+    const demoLocal = recentPool.filter(
+      (o) => isSampleRestaurantId(o.restaurant_id) && matchesDate(o.created_at)
+    )
     const demoHist = [
       ...demoLocal,
-      ...SAMPLE_HISTORICAL_ORDERS.filter((o) => {
-        if (!startDate) return true
-        return new Date(o.created_at) >= startDate
-      })
+      ...SAMPLE_HISTORICAL_ORDERS.filter((o) => matchesDate(o.created_at))
     ].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
     setCached(cacheKey, demoHist, 15)
     return demoHist
@@ -2173,12 +2424,11 @@ export async function getOrdersByPeriod(
     .order('created_at', { ascending: false })
 
   if (startDate) builder = builder.gte('created_at', startDate.toISOString())
+  if (endDate) builder = builder.lte('created_at', endDate.toISOString())
 
-  const localMatches = recentPool.filter((o) => {
-    if (o.restaurant_id !== restaurantId) return false
-    if (!startDate) return true
-    return new Date(o.created_at) >= startDate
-  })
+  const localMatches = recentPool.filter(
+    (o) => o.restaurant_id === restaurantId && matchesDate(o.created_at)
+  )
 
   let succeeded = false
   const query = builder.then(({ data, error }) => {
@@ -2199,25 +2449,234 @@ export async function getOrdersByPeriod(
   return result
 }
 
+/**
+ * Consulta paginada del lado del servidor/API para el Histórico de Pedidos en Gerencia.
+ * Usa .range(from, to) + count:'exact' en Supabase PostgREST para no saturar red ni DOM.
+ */
+export async function getPaginatedOrders(
+  params: PaginatedOrdersParams
+): Promise<PaginatedOrdersResult> {
+  const {
+    restaurantId,
+    period = 'today',
+    dateRange,
+    page = 1,
+    pageSize = 20,
+    search = '',
+    status = 'all',
+    paymentMethod = 'all'
+  } = params
+
+  const safePage = Math.max(1, Math.floor(page))
+  const safePageSize = Math.min(100, Math.max(5, Math.floor(pageSize)))
+  const from = (safePage - 1) * safePageSize
+  const to = from + safePageSize - 1
+
+  const { startDate, endDate } = resolvePeriodDateRange(period, dateRange)
+  const cleanSearch = search.trim()
+  const recentPool = getRecentLocalOrders()
+
+  const filterInMemory = (list: any[]) => {
+    return list.filter((o) => {
+      const d = new Date(o.created_at)
+      if (startDate && d < startDate) return false
+      if (endDate && d > endDate) return false
+      if (status && status !== 'all' && o.status !== status) return false
+      if (paymentMethod && paymentMethod !== 'all') {
+        const cls = classifyPaymentMethod(o.payment_method)
+        if (paymentMethod === 'digital') {
+          if (cls === 'cash') return false
+        } else if (cls !== paymentMethod) {
+          return false
+        }
+      }
+      if (cleanSearch) {
+        const q = cleanSearch.toLowerCase().replace(/^#+/, '')
+        const match =
+          (o.guest_name || '').toLowerCase().includes(q) ||
+          (o.id || '').toLowerCase().includes(q) ||
+          (o.guest_phone || '').toLowerCase().includes(q)
+        if (!match) return false
+      }
+      return true
+    })
+  }
+
+  if (isSampleRestaurantId(restaurantId) || !restaurantId) {
+    const demoCombined = [
+      ...recentPool.filter((o) => isSampleRestaurantId(o.restaurant_id)),
+      ...SAMPLE_HISTORICAL_ORDERS
+    ].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+
+    const dedup = Array.from(new Map(demoCombined.map((o) => [o.id, o])).values())
+    const filtered = filterInMemory(dedup)
+    const totalCount = filtered.length
+    const totalPages = Math.max(1, Math.ceil(totalCount / safePageSize))
+    const clampedPage = Math.min(safePage, totalPages)
+    const sliceFrom = (clampedPage - 1) * safePageSize
+    return {
+      orders: filtered.slice(sliceFrom, sliceFrom + safePageSize),
+      totalCount,
+      page: clampedPage,
+      pageSize: safePageSize,
+      totalPages
+    }
+  }
+
+  let builder = supabase
+    .from('orders')
+    .select(
+      `
+      *,
+      order_items (
+        id,
+        quantity,
+        unit_price,
+        product_id,
+        products (
+          name
+        )
+      )
+    `,
+      { count: 'exact' }
+    )
+    .eq('restaurant_id', restaurantId)
+    .order('created_at', { ascending: false })
+
+  if (startDate) builder = builder.gte('created_at', startDate.toISOString())
+  if (endDate) builder = builder.lte('created_at', endDate.toISOString())
+  if (status && status !== 'all') builder = builder.eq('status', status)
+
+  if (paymentMethod && paymentMethod !== 'all') {
+    if (paymentMethod === 'cash') {
+      builder = builder.in('payment_method', ['cash', 'efectivo'])
+    } else if (paymentMethod === 'transfer') {
+      builder = builder.in('payment_method', ['transfer', 'transferencia'])
+    } else if (paymentMethod === 'mercadopago') {
+      builder = builder.in('payment_method', ['mercadopago', 'mp', 'qr'])
+    } else if (paymentMethod === 'card') {
+      builder = builder.in('payment_method', ['card', 'tarjeta', 'debit', 'credit'])
+    } else if (paymentMethod === 'digital') {
+      builder = builder.not('payment_method', 'in', '(cash,efectivo)')
+    }
+  }
+
+  if (cleanSearch) {
+    // Sanitizar caracteres especiales de PostgREST (.or)
+    const rawCode = cleanSearch.replace(/^#+/, '').trim()
+    const safePattern = rawCode.replace(/[,%()'"\\]/g, '')
+    const hexOnly = rawCode.toLowerCase().replace(/-/g, '')
+    const isUuidPrefix = /^[0-9a-f]{5,12}$/i.test(hexOnly)
+    const isFullUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawCode)
+
+    if (isFullUuid) {
+      builder = builder.eq('id', rawCode.toLowerCase())
+    } else if (isUuidPrefix) {
+      const formatUuid = (h: string) =>
+        `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`
+      const minUuid = formatUuid(hexOnly.padEnd(32, '0'))
+      const maxUuid = formatUuid(hexOnly.padEnd(32, 'f'))
+      builder = builder.or(
+        `guest_name.ilike.%${safePattern}%,guest_phone.ilike.%${safePattern}%,and(id.gte.${minUuid},id.lte.${maxUuid})`
+      )
+    } else if (safePattern) {
+      builder = builder.or(`guest_name.ilike.%${safePattern}%,guest_phone.ilike.%${safePattern}%`)
+    }
+  }
+
+  builder = builder.range(from, to)
+
+  const query = builder.then(({ data, error, count }) => {
+    if (error || !data) {
+      const localFallback = filterInMemory(recentPool.filter((o) => o.restaurant_id === restaurantId))
+      const totalCount = localFallback.length
+      return {
+        orders: localFallback.slice(from, to + 1),
+        totalCount,
+        page: safePage,
+        pageSize: safePageSize,
+        totalPages: Math.max(1, Math.ceil(totalCount / safePageSize))
+      }
+    }
+
+    const enriched = data.map((dbOrder: any) => enrichOrderItemsFallback(dbOrder, recentPool))
+    const totalCount = typeof count === 'number' ? count : enriched.length
+    const totalPages = Math.max(1, Math.ceil(totalCount / safePageSize))
+
+    return {
+      orders: enriched,
+      totalCount,
+      page: Math.min(safePage, totalPages),
+      pageSize: safePageSize,
+      totalPages
+    }
+  })
+
+  return await withTimeout(query, 8000, {
+    orders: [],
+    totalCount: 0,
+    page: safePage,
+    pageSize: safePageSize,
+    totalPages: 1
+  })
+}
+
+/**
+ * Obtiene todos los pedidos del período/filtros en lotes paginados para exportar Backup CSV/Excel
+ * sin modificar ni eliminar ningún registro de Supabase.
+ */
+export async function getOrdersForBackupExport(
+  params: Omit<PaginatedOrdersParams, 'page' | 'pageSize'>
+): Promise<any[]> {
+  const BATCH_SIZE = 500
+  const MAX_BATCHES = 20 // Hasta 10.000 pedidos por exportación segura
+  const first = await getPaginatedOrders({ ...params, page: 1, pageSize: BATCH_SIZE })
+  const all = [...first.orders]
+
+  const pagesToFetch = Math.min(first.totalPages, MAX_BATCHES)
+  for (let p = 2; p <= pagesToFetch; p++) {
+    const next = await getPaginatedOrders({ ...params, page: p, pageSize: BATCH_SIZE })
+    all.push(...next.orders)
+  }
+
+  return all
+}
+
 export async function getGerenciaStats(
   restaurantId?: string,
-  period: TimePeriod = 'today'
+  period: TimePeriod = 'today',
+  dateRange?: DateRangeFilter
 ): Promise<GerenciaStats> {
-  const orders = await getOrdersByPeriod(restaurantId, period)
+  const allOrders = await getOrdersByPeriod(restaurantId, period, dateRange)
+  const { startDate, endDate, label: periodLabel } = resolvePeriodDateRange(period, dateRange)
+
+  const cancelledList = allOrders.filter((o) => o.status === 'cancelled')
+  const orders = allOrders.filter((o) => o.status !== 'cancelled')
+
+  const cancelledOrders = cancelledList.length
+  const cancelledSales = cancelledList.reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0)
 
   const totalSales = orders.reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0)
   const totalOrders = orders.length
   const averageTicket = totalOrders > 0 ? Math.round(totalSales / totalOrders) : 0
   const completedOrders = orders.filter((o) => o.status === 'completed').length
   const pendingOrPreparingOrders = orders.filter(
-    (o) => o.status === 'pending' || o.status === 'preparing' || o.status === 'ready'
+    (o) =>
+      o.status === 'pending' ||
+      o.status === 'preparing' ||
+      o.status === 'ready' ||
+      o.status === 'delivering'
   ).length
 
-  // Métodos de Pago
+  // Métodos de Pago (desglose real para Arqueo Z y KPIs)
   let cashSales = 0
   let cashOrdersCount = 0
-  let cardSales = 0
-  let cardOrdersCount = 0
+  let transferSales = 0
+  let transferOrdersCount = 0
+  let mercadopagoSales = 0
+  let mercadopagoOrdersCount = 0
+  let cardOnlySales = 0
+  let cardOnlyOrdersCount = 0
 
   // Tipos de Entrega
   let deliverySales = 0
@@ -2227,13 +2686,19 @@ export async function getGerenciaStats(
 
   for (const o of orders) {
     const amt = Number(o.total_amount) || 0
-    const pm = (o.payment_method || '').toLowerCase()
-    if (pm === 'cash' || pm === 'efectivo') {
+    const cls = classifyPaymentMethod(o.payment_method)
+    if (cls === 'cash') {
       cashSales += amt
       cashOrdersCount++
+    } else if (cls === 'transfer') {
+      transferSales += amt
+      transferOrdersCount++
+    } else if (cls === 'mercadopago') {
+      mercadopagoSales += amt
+      mercadopagoOrdersCount++
     } else {
-      cardSales += amt
-      cardOrdersCount++
+      cardOnlySales += amt
+      cardOnlyOrdersCount++
     }
 
     if (o.delivery_type === 'delivery') {
@@ -2245,41 +2710,49 @@ export async function getGerenciaStats(
     }
   }
 
+  const cardSales = transferSales + mercadopagoSales + cardOnlySales
+  const cardOrdersCount = transferOrdersCount + mercadopagoOrdersCount + cardOnlyOrdersCount
+
+  // Primera y última comanda del período (para encabezado de apertura/cierre en Arqueo Z)
+  const firstOrderAt = allOrders.length > 0 ? allOrders[allOrders.length - 1]?.created_at || null : null
+  const lastOrderAt = allOrders.length > 0 ? allOrders[0]?.created_at || null : null
+
   // Generación de Datos Gráficos según el período
   let chartData: HourlyOrDailyStat[] = []
 
   if (period === 'today') {
-    // Horas de la jornada: 10:00 a 24:00 en bloques de 2 horas
     const slots = [
+      { start: 0, end: 10, label: '00:00 - 10:00' },
       { start: 10, end: 12, label: '10:00 - 12:00' },
       { start: 12, end: 14, label: '12:00 - 14:00' },
       { start: 14, end: 16, label: '14:00 - 16:00' },
       { start: 16, end: 18, label: '16:00 - 18:00' },
       { start: 18, end: 20, label: '18:00 - 20:00' },
       { start: 20, end: 22, label: '20:00 - 22:00' },
-      { start: 22, end: 24, label: '22:00 - 24:00' },
+      { start: 22, end: 24, label: '22:00 - 24:00' }
     ]
 
-    chartData = slots.map((slot) => {
-      let sales = 0
-      let count = 0
-      for (const o of orders) {
-        const d = new Date(o.created_at)
-        const hour = d.getHours()
-        if (hour >= slot.start && hour < slot.end) {
-          sales += Number(o.total_amount) || 0
-          count++
+    chartData = slots
+      .map((slot) => {
+        let sales = 0
+        let count = 0
+        for (const o of orders) {
+          const d = new Date(o.created_at)
+          const hour = d.getHours()
+          if (hour >= slot.start && hour < slot.end) {
+            sales += Number(o.total_amount) || 0
+            count++
+          }
         }
-      }
-      return {
-        label: `${slot.start}:00`,
-        fullLabel: slot.label,
-        sales,
-        orders: count,
-      }
-    })
+        return {
+          label: `${slot.start}:00`,
+          fullLabel: slot.label,
+          sales,
+          orders: count
+        }
+      })
+      .filter((s, idx) => idx > 0 || s.sales > 0)
   } else if (period === 'week') {
-    // Últimos 7 días con nombres de días (ej: Lun 28, Mar 29, etc.)
     const dayNames = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
     chartData = Array.from({ length: 7 }).map((_, i) => {
       const d = new Date()
@@ -2303,40 +2776,48 @@ export async function getGerenciaStats(
         label: `${dayName} ${dateNum}`,
         fullLabel: `${dayName} ${dateNum}/${d.getMonth() + 1}`,
         sales,
-        orders: count,
+        orders: count
       }
     })
   } else if (period === 'month') {
-    // 4 semanas del mes
+    // 4-5 semanas reales del mes seleccionado
     chartData = [
       { label: 'Sem 1', fullLabel: 'Días 1 al 7', sales: 0, orders: 0 },
       { label: 'Sem 2', fullLabel: 'Días 8 al 14', sales: 0, orders: 0 },
       { label: 'Sem 3', fullLabel: 'Días 15 al 21', sales: 0, orders: 0 },
-      { label: 'Sem 4', fullLabel: 'Días 22 al 30', sales: 0, orders: 0 },
+      { label: 'Sem 4', fullLabel: 'Días 22 al fin de mes', sales: 0, orders: 0 }
     ]
 
-    const now = new Date()
     for (const o of orders) {
-      const od = new Date(o.created_at)
-      const daysDiff = Math.floor((now.getTime() - od.getTime()) / (24 * 60 * 60 * 1000))
+      const dayOfMonth = new Date(o.created_at).getDate()
       const amt = Number(o.total_amount) || 0
-
-      if (daysDiff <= 7) {
-        chartData[3].sales += amt
-        chartData[3].orders++
-      } else if (daysDiff <= 14) {
-        chartData[2].sales += amt
-        chartData[2].orders++
-      } else if (daysDiff <= 21) {
-        chartData[1].sales += amt
-        chartData[1].orders++
-      } else if (daysDiff <= 30) {
-        chartData[0].sales += amt
-        chartData[0].orders++
-      }
+      const idx = dayOfMonth <= 7 ? 0 : dayOfMonth <= 14 ? 1 : dayOfMonth <= 21 ? 2 : 3
+      chartData[idx].sales += amt
+      chartData[idx].orders++
     }
+  } else if (period === 'custom' && startDate && endDate) {
+    const totalDays = Math.max(
+      1,
+      Math.ceil((endDate.getTime() - startDate.getTime()) / (24 * 60 * 60 * 1000))
+    )
+    const bucketsCount = Math.min(totalDays, 10)
+    const bucketMs = (endDate.getTime() - startDate.getTime() + 1) / bucketsCount
+    chartData = Array.from({ length: bucketsCount }).map((_, idx) => {
+      const bStart = new Date(startDate.getTime() + idx * bucketMs)
+      const bEnd = new Date(startDate.getTime() + (idx + 1) * bucketMs)
+      let sales = 0
+      let count = 0
+      for (const o of orders) {
+        const t = new Date(o.created_at).getTime()
+        if (t >= bStart.getTime() && t < bEnd.getTime()) {
+          sales += Number(o.total_amount) || 0
+          count++
+        }
+      }
+      const lbl = `${bStart.getDate()}/${bStart.getMonth() + 1}`
+      return { label: lbl, fullLabel: `${bStart.toLocaleDateString('es-AR')}`, sales, orders: count }
+    })
   } else {
-    // Histórico por trimestres / meses
     const monthNames = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
     const last6Months = Array.from({ length: 6 }).map((_, i) => {
       const d = new Date()
@@ -2352,14 +2833,14 @@ export async function getGerenciaStats(
 
     for (const o of orders) {
       const od = new Date(o.created_at)
-      const match = last6Months.find(m => m.month === od.getMonth() && m.year === od.getFullYear())
+      const match = last6Months.find((m) => m.month === od.getMonth() && m.year === od.getFullYear())
       if (match) {
         match.sales += Number(o.total_amount) || 0
         match.orders++
       }
     }
 
-    chartData = last6Months.map(m => ({
+    chartData = last6Months.map((m) => ({
       label: m.label,
       fullLabel: m.label,
       sales: m.sales,
@@ -2387,32 +2868,35 @@ export async function getGerenciaStats(
     .sort((a, b) => b.quantity - a.quantity)
     .slice(0, 5)
 
-  const periodLabelMap: Record<TimePeriod, string> = {
-    today: 'Jornada de Hoy (En vivo)',
-    week: 'Esta Semana (Últimos 7 días)',
-    month: 'Este Mes (Últimos 30 días)',
-    all: 'Historial General Consolidado',
-  }
-
   return {
     period,
-    periodLabel: periodLabelMap[period],
+    periodLabel,
     totalSales,
     totalOrders,
     averageTicket,
     completedOrders,
     pendingOrPreparingOrders,
+    cancelledOrders,
+    cancelledSales,
     cashSales,
     cashOrdersCount,
+    transferSales,
+    transferOrdersCount,
+    mercadopagoSales,
+    mercadopagoOrdersCount,
+    cardOnlySales,
+    cardOnlyOrdersCount,
     cardSales,
     cardOrdersCount,
     deliverySales,
     deliveryOrdersCount,
     pickupSales,
     pickupOrdersCount,
+    firstOrderAt,
+    lastOrderAt,
     chartData,
     topProducts,
-    orders,
+    orders: allOrders
   }
 }
 

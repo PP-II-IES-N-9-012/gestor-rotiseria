@@ -1,6 +1,6 @@
 'use client'
 
-import { Clock, CheckCircle2, Loader2, Flame, ChefHat, Truck, Store, ArrowRight, RefreshCw, Check } from 'lucide-react'
+import { Clock, CheckCircle2, Loader2, Flame, ChefHat, Truck, Store, RefreshCw, Check, XCircle } from 'lucide-react'
 import { useState, useEffect, useCallback } from 'react'
 import { getOrdersByStatus, updateOrderStatus, invalidateCache } from '@/lib/api'
 import { subscribeToStoreRealtime } from '@/lib/realtime'
@@ -22,7 +22,7 @@ export default function KitchenPage() {
         invalidateCache('orders')
         invalidateCache('today_orders')
       }
-      const data = await getOrdersByStatus(['pending', 'preparing', 'ready', 'completed'], restaurantId)
+      const data = await getOrdersByStatus(['pending', 'preparing', 'ready', 'delivering', 'completed'], restaurantId)
       setOrders(data || [])
     } catch (error) {
       console.error('Error loading orders', error)
@@ -57,7 +57,7 @@ export default function KitchenPage() {
 const handleUpdateStatus = async (orderId: string, status: string) => {
   try {
     setUpdatingId(orderId)
-    await updateOrderStatus(orderId, status)
+    await updateOrderStatus(orderId, status, restaurantId)
     // Optimistic update
     setOrders(prev => prev.map(o => o.id === orderId ? { ...o, status } : o))
   } catch (error) {
@@ -82,7 +82,7 @@ const getElapsedMinutes = (isoString: string) => {
 
 const pendingOrders = orders.filter(o => o.status === 'pending')
 const preparingOrders = orders.filter(o => o.status === 'preparing')
-const readyOrders = orders.filter(o => o.status === 'ready')
+const readyOrders = orders.filter(o => o.status === 'ready' || o.status === 'delivering')
 const completedOrders = orders.filter(o => o.status === 'completed')
 
 return (
@@ -206,21 +206,36 @@ return (
                   )}
                 </div>
 
-                <button
-                  onClick={() => handleUpdateStatus(order.id, 'preparing')}
-                  disabled={updatingId === order.id}
-                  className="w-full text-white font-bold py-2.5 rounded-xl text-xs transition-all hover:brightness-110 shadow-md flex items-center justify-center gap-2"
-                  style={{ backgroundColor: primaryColor }}
-                >
-                  {updatingId === order.id ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <>
-                      <Flame className="w-4 h-4" />
-                      <span>Comenzar Preparación</span>
-                    </>
-                  )}
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => handleUpdateStatus(order.id, 'preparing')}
+                    disabled={updatingId === order.id}
+                    className="flex-1 text-white font-bold py-2.5 rounded-xl text-xs transition-all hover:brightness-110 shadow-md flex items-center justify-center gap-2"
+                    style={{ backgroundColor: primaryColor }}
+                  >
+                    {updatingId === order.id ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <>
+                        <Flame className="w-4 h-4" />
+                        <span>Comenzar Preparación</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (confirm(`¿Cancelar la comanda #${order.id.slice(0, 6).toUpperCase()}?`)) {
+                        void handleUpdateStatus(order.id, 'cancelled')
+                      }
+                    }}
+                    disabled={updatingId === order.id}
+                    title="Cancelar comanda"
+                    className="px-2.5 py-2.5 rounded-xl border border-red-500/30 bg-red-950/30 text-red-300 hover:bg-red-500/20 transition-colors"
+                  >
+                    <XCircle className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             )
           })}
@@ -317,7 +332,7 @@ return (
         <div className="flex justify-between items-center mb-3 pb-2 border-b border-[color:var(--store-border)]">
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-            <h2 className="font-bold text-base text-white">3. ¡Platos Listos!</h2>
+            <h2 className="font-bold text-base text-white">3. Listos / En Camino</h2>
           </div>
           <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">
             {readyOrders.length}
@@ -333,59 +348,91 @@ return (
             </div>
           )}
 
-          {readyOrders.map(order => (
-            <div
-              key={order.id}
-              className="p-4 rounded-xl shadow-md border bg-emerald-950/20 border-emerald-500/30 flex flex-col justify-between"
-            >
-              <div>
-                <div className="flex justify-between items-start mb-2">
-                  <div>
-                    <span className="font-bold text-base font-rustic text-white">
-                      #{order.id.slice(0, 5).toUpperCase()}
-                    </span>
-                    <p className="text-[11px] text-emerald-200">
-                      {order.guest_name || 'Mostrador'}
-                    </p>
+          {readyOrders.map(order => {
+            const isDelivering = order.status === 'delivering'
+            const isDelivery = order.delivery_type === 'delivery'
+            return (
+              <div
+                key={order.id}
+                className={`p-4 rounded-xl shadow-md border flex flex-col justify-between ${
+                  isDelivering
+                    ? 'bg-sky-950/25 border-sky-500/40'
+                    : 'bg-emerald-950/20 border-emerald-500/30'
+                }`}
+              >
+                <div>
+                  <div className="flex justify-between items-start mb-2">
+                    <div>
+                      <span className="font-bold text-base font-rustic text-white">
+                        #{order.id.slice(0, 5).toUpperCase()}
+                      </span>
+                      <p className="text-[11px] text-emerald-200">
+                        {order.guest_name || 'Mostrador'}
+                      </p>
+                    </div>
+                    {isDelivering ? (
+                      <span className="inline-flex items-center gap-1 text-sky-300 text-[11px] font-bold uppercase bg-sky-500/20 px-2 py-0.5 rounded-full border border-sky-500/40">
+                        <Truck className="w-3 h-3" /> En Camino
+                      </span>
+                    ) : (
+                      <span className="text-emerald-400 text-[11px] font-bold uppercase bg-emerald-500/20 px-2 py-0.5 rounded-full border border-emerald-500/40">
+                        {isDelivery ? 'Listo Despacho' : 'Listo Retiro'}
+                      </span>
+                    )}
                   </div>
-                  <span className="text-emerald-400 text-xs font-bold uppercase bg-emerald-500/20 px-2 py-0.5 rounded-full border border-emerald-500/40">
-                    Empaquetado
-                  </span>
+
+                  {/* Detalle para verificar antes de entregar */}
+                  <ul className="space-y-1 mb-3 text-xs text-gray-200 bg-black/30 p-2.5 rounded-lg border border-white/5">
+                    {order.order_items?.map((item: any, i: number) => (
+                      <li key={i} className="flex justify-between">
+                        <span>• {item.quantity}x {item.products?.name}</span>
+                      </li>
+                    ))}
+                  </ul>
+
+                  {order.guest_address && (
+                    <p className="text-[11px] text-gray-300 mb-3">
+                      <strong>Destino:</strong> {order.guest_address}
+                    </p>
+                  )}
                 </div>
 
-                {/* Detalle para verificar antes de entregar */}
-                <ul className="space-y-1 mb-3 text-xs text-gray-200 bg-black/30 p-2.5 rounded-lg border border-white/5">
-                  {order.order_items?.map((item: any, i: number) => (
-                    <li key={i} className="flex justify-between">
-                      <span>• {item.quantity}x {item.products?.name}</span>
-                    </li>
-                  ))}
-                </ul>
-
-                {order.guest_address && (
-                  <p className="text-[11px] text-gray-300 mb-3">
-                    <strong>Destino:</strong> {order.guest_address}
-                  </p>
-                )}
+                {/* BOTONES: Despachar en Camino (delivery) o Entregar / Completar */}
+                <div className="flex flex-col gap-2">
+                  {isDelivery && !isDelivering && (
+                    <button
+                      onClick={() => handleUpdateStatus(order.id, 'delivering')}
+                      disabled={updatingId === order.id}
+                      className="w-full bg-sky-600 hover:bg-sky-500 text-white font-bold py-2 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 shadow-md active:scale-95"
+                    >
+                      {updatingId === order.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <>
+                          <Truck className="w-4 h-4" />
+                          <span>Despachar (En Camino)</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                  <button
+                    onClick={() => handleUpdateStatus(order.id, 'completed')}
+                    disabled={updatingId === order.id}
+                    className="w-full bg-emerald-500 hover:bg-emerald-400 text-[#151210] font-bold py-2.5 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 shadow-md active:scale-95"
+                  >
+                    {updatingId === order.id ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-black" />
+                    ) : (
+                      <>
+                        <Check className="w-4 h-4" />
+                        <span>{isDelivering ? 'Confirmar Entrega' : 'Entregar Comanda (Completar)'}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
-
-              {/* BOTÓN FUNCIONAL: Entregar / Completar Pedido */}
-              <button
-                onClick={() => handleUpdateStatus(order.id, 'completed')}
-                disabled={updatingId === order.id}
-                className="w-full bg-emerald-500 hover:bg-emerald-400 text-[#151210] font-bold py-2.5 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 shadow-md active:scale-95"
-              >
-                {updatingId === order.id ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-black" />
-                ) : (
-                  <>
-                    <Check className="w-4 h-4" />
-                    <span>Entregar Comanda (Completar)</span>
-                  </>
-                )}
-              </button>
-            </div>
-          ))}
+            )
+          })}
         </div>
       </div>
 

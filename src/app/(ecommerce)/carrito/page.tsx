@@ -1,7 +1,7 @@
 'use client'
 
 import { useCartStore } from '@/store/useCartStore'
-import { Minus, Plus, Trash2, ArrowRight, Utensils, Sparkles, ChefHat, CheckCircle2 } from 'lucide-react'
+import { Minus, Plus, Trash2, ArrowRight, Utensils, Sparkles, ChefHat, CheckCircle2, Copy, Check } from 'lucide-react'
 import Link from 'next/link'
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
@@ -15,6 +15,7 @@ export default function CartPage() {
   const [mounted, setMounted] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [orderDone, setOrderDone] = useState<any>(null)
+  const [copiedCode, setCopiedCode] = useState(false)
   const router = useRouter()
 
   const [formData, setFormData] = useState({
@@ -31,6 +32,17 @@ export default function CartPage() {
   if (!mounted) return null
 
   if (orderDone) {
+    const shortCode = String(orderDone.id || '').split('-')[0].toUpperCase()
+    const handleCopyCode = async () => {
+      try {
+        await navigator.clipboard.writeText(shortCode)
+        setCopiedCode(true)
+        setTimeout(() => setCopiedCode(false), 2000)
+      } catch {
+        // Fallback silencioso
+      }
+    }
+
     return (
       <div className="max-w-2xl mx-auto px-4 py-20 text-center animate-in fade-in duration-500">
         <div className="bg-[color:var(--store-card-bg)] border border-[color:var(--store-border)] p-8 md:p-12 rounded-3xl shadow-2xl relative overflow-hidden">
@@ -38,7 +50,27 @@ export default function CartPage() {
             <CheckCircle2 className="w-8 h-8" />
           </div>
 
-          <span className="badge-rustic mb-3">¡Orden #{orderDone.id.split('-')[0].toUpperCase()} enviada a cocina!</span>
+          <div className="inline-flex flex-wrap items-center justify-center gap-2 mb-3">
+            <span className="badge-rustic font-mono">¡Orden #{shortCode} enviada a cocina!</span>
+            <button
+              type="button"
+              onClick={handleCopyCode}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-white/10 hover:bg-white/15 text-white border border-white/15 transition-all active:scale-95"
+              title="Copiar código de seguimiento"
+            >
+              {copiedCode ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="text-emerald-300">¡Copiado!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" style={{ color: primaryColor }} />
+                  <span>Copiar código</span>
+                </>
+              )}
+            </button>
+          </div>
           <h2 className="text-3xl md:text-4xl font-rustic font-bold text-white mb-3">
             ¡Comanda Recibida en Cocina!
           </h2>

@@ -311,7 +311,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             >
               {/* Desktop Sidebar */}
               <aside 
-                className="w-64 border-r flex flex-col justify-between hidden md:flex transition-colors shrink-0"
+                className="w-64 border-r flex flex-col justify-between hidden md:flex transition-colors shrink-0 no-print"
                 style={{
                   backgroundColor: 'var(--store-header-bg, #1b1511)',
                   borderColor: `${primaryColor}20`
@@ -446,9 +446,9 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               </aside>
 
               {/* Main Content & Mobile Header */}
-              <main className="flex-1 flex flex-col overflow-hidden relative">
+              <main className="flex-1 flex flex-col overflow-hidden relative print:overflow-visible">
                 <header 
-                  className="h-16 border-b flex items-center justify-between px-4 sm:px-6 md:hidden z-30 shrink-0"
+                  className="h-16 border-b flex items-center justify-between px-4 sm:px-6 md:hidden z-30 shrink-0 no-print"
                   style={{
                     backgroundColor: 'var(--store-header-bg, #1b1511)',
                     borderColor: `${primaryColor}20`
@@ -491,7 +491,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                 {/* Mobile Navigation Drawer Overlay */}
                 {mobileMenuOpen && (
                   <div 
-                    className="fixed inset-0 top-16 z-40 bg-black/80 backdrop-blur-md md:hidden animate-in fade-in flex flex-col justify-between p-6 overflow-y-auto"
+                    className="fixed inset-0 top-16 z-40 bg-black/80 backdrop-blur-md md:hidden animate-in fade-in flex flex-col justify-between p-6 overflow-y-auto no-print"
                     onClick={() => setMobileMenuOpen(false)}
                   >
                     <div className="space-y-4" onClick={e => e.stopPropagation()}>
